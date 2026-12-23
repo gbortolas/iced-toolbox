@@ -12,6 +12,7 @@ pub mod images;
 pub mod paths;
 pub mod pick;
 pub mod state;
+pub mod timer;
 pub mod uri;
 pub mod wallpaper;
 
