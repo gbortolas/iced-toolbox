@@ -13,6 +13,7 @@ pub mod paths;
 pub mod pick;
 pub mod state;
 pub mod uri;
+pub mod wallpaper;
 
 /// Versão do app (a do pacote .deb/.msi acompanha).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
