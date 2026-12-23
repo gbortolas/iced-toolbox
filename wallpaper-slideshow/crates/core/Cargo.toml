@@ -1,0 +1,8 @@
+[package]
+name = "ws-core"
+description = "Cérebro do wallpaper-slideshow: config, estado, escolha de imagem, backends de wallpaper e de timer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

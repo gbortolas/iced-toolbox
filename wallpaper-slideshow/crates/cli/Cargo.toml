@@ -1,0 +1,15 @@
+[package]
+name = "ws-cli"
+description = "Binário wallpaper-slideshow: subcomandos do CLI + a GUI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wallpaper-slideshow"
+path = "src/main.rs"
+
+[dependencies]
+ws-core.workspace = true
+ws-gui.workspace = true
+clap.workspace = true

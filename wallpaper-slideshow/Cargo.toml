@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/cli", "crates/gui"]
+
+[workspace.package]
+version = "4.0.0"
+edition = "2024"
+license = "MIT"
+authors = ["gbortolas <gbortolas@users.noreply.github.com>"]
+
+[workspace.dependencies]
+ws-core = { path = "crates/core" }
+ws-gui = { path = "crates/gui" }
+clap = { version = "4", features = ["derive"] }
+iced = "0.14"

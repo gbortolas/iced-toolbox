@@ -1,0 +1,10 @@
+[package]
+name = "ws-gui"
+description = "A cara do wallpaper-slideshow em Iced (port da UI GTK4/libadwaita)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ws-core.workspace = true
+iced.workspace = true
