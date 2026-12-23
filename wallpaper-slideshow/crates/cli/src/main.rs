@@ -4,6 +4,8 @@
 //! `set-dir`, `set-mode`, `set-interval`, `enable`, `disable`, `migrate`,
 //! `version` e `gui`.
 
+use std::process::ExitCode;
+
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -25,17 +27,19 @@ enum Cmd {
     Version,
 }
 
-fn main() {
+fn main() -> ExitCode {
     let cli = Cli::parse();
-    let code = match cli.cmd {
-        Cmd::Gui => ws_gui::run().unwrap_or_else(|err| {
-            eprintln!("gui: {err}");
-            1
-        }),
+    match cli.cmd {
+        Cmd::Gui => match ws_gui::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("gui: {err}");
+                ExitCode::FAILURE
+            }
+        },
         Cmd::Version => {
             println!("{}", ws_core::VERSION);
-            0
+            ExitCode::SUCCESS
         }
-    };
-    std::process::exit(code);
+    }
 }

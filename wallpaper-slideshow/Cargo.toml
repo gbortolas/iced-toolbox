@@ -6,7 +6,6 @@ members = ["crates/core", "crates/cli", "crates/gui"]
 version = "4.0.0"
 edition = "2024"
 license = "MIT"
-authors = ["gbortolas <gbortolas@users.noreply.github.com>"]
 
 [workspace.dependencies]
 ws-core = { path = "crates/core" }

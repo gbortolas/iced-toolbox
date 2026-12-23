@@ -3,12 +3,15 @@
 //! Layout alvo: galeria de thumbnails à esquerda (lazy-load em threads),
 //! sidebar com preview grande + preferências à direita.
 
-use iced::widget::{column, text, Button};
-use iced::{Element, Length, Task};
+use iced::widget::{Button, column, container, text};
+use iced::{Element, Length, Size, Task};
 
 /// Abre a janela. Chamado pelo subcomando `gui` do CLI.
 pub fn run() -> iced::Result {
-    iced::application("Wallpaper Slideshow", App::update, App::view).run_with(App::new)
+    iced::application(App::new, App::update, App::view)
+        .title("Wallpaper Slideshow")
+        .window_size(Size::new(1020.0, 720.0))
+        .run()
 }
 
 struct App {
@@ -33,13 +36,14 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        column![
-            text("Wallpaper Slideshow").size(32),
-            text(format!("cliques: {}", self.clicks)),
-            Button::new(text("clica aí")).on_press(Message::Click),
-        ]
-        .padding(24)
-        .spacing(16)
+        container(
+            column![
+                text("Wallpaper Slideshow").size(32),
+                text(format!("v{} · cliques: {}", ws_core::VERSION, self.clicks)),
+                Button::new(text("clica aí")).on_press(Message::Click),
+            ]
+            .spacing(16),
+        )
         .width(Length::Fill)
         .height(Length::Fill)
         .center_x(Length::Fill)
