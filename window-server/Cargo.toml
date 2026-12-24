@@ -1,0 +1,19 @@
+[package]
+name = "window-server"
+description = "Servidor de janelas do Paseo: janelas Iced reais controladas por HTTP (probe X11 + EWMH)"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/gbortolas/iced-toolbox"
+authors = ["gbortolas <gbortolas@users.noreply.github.com>"]
+
+# Crate própria, fora dos dois workspaces (wallpaper-slideshow e
+# system-monitor consomem por path). O [workspace] vazio ancora ela
+# como raiz própria.
+[workspace]
+
+[dependencies]
+serde_json = "1.0.157"
+
+[target.'cfg(unix)'.dependencies]
+x11rb = "0.13"

@@ -4634,6 +4634,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "window-server"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "x11rb",
+]
+
+[[package]]
 name = "window_clipboard"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5156,8 +5164,8 @@ dependencies = [
  "serde_json",
  "sha1",
  "tempfile",
+ "window-server",
  "ws-core",
- "x11rb",
 ]
 
 [[package]]
