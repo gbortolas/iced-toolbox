@@ -140,6 +140,10 @@ pub enum AxisFmt {
     Ghz,
     /// `short_bytes` + sufixo ('/s') — memória e rede.
     Bytes(&'static str),
+    /// `{:.1}M/s` — I/O de disco.
+    Mbs,
+    /// `{:.0} W` — potência de GPU.
+    Watts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -172,7 +176,7 @@ pub struct ChartData {
 }
 
 /// Histórico de um chart: colunas com cap de CAP.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Hist {
     cols: Vec<VecDeque<f64>>,
 }
@@ -255,6 +259,8 @@ impl<Message> canvas::Program<Message> for Chart {
             AxisFmt::Bytes(suffix) => {
                 format!("{}{suffix}", short_bytes(v.abs()))
             }
+            AxisFmt::Mbs => format!("{v:.1}M/s"),
+            AxisFmt::Watts => format!("{v:.0} W"),
         };
 
         // grade + rótulos do eixo Y

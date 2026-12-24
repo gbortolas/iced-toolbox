@@ -15,6 +15,8 @@
 //! heat, hover) + as páginas cpu/mem/net. Discos/gpu/temps chegam no
 //! S06, processos no S07, i18n + polish no S08.
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -23,7 +25,8 @@ use std::time::Duration;
 use iced::border::Radius;
 use iced::widget::rule;
 use iced::widget::{
-    Button, Container, PickList, Row, Space, button, column, container, row, scrollable, text,
+    Button, Column, Container, PickList, Row, Space, button, column, container, row, scrollable,
+    text,
 };
 use iced::{
     Background, Border, Center, Color, Element, Fill, Length, Padding, Size, Task, Theme,
@@ -32,6 +35,7 @@ use iced::{
 use serde_json::{Value, json};
 
 use sm_core::backend::LinuxBackend;
+use sm_core::gpu::{GpuInfo, read_gpus};
 use sm_core::sampler::{Sampler, Snapshot};
 
 mod charts;
@@ -237,6 +241,41 @@ impl Stream {
     }
 }
 
+/// Stream de GPU: o snapshot não carrega GPUs (o GTK também pagava um
+/// thread próprio — nvidia-smi é subprocesso), então uma segunda
+/// thread lê a cada 2s e a janela polla junto do Tick.
+struct GpuStream {
+    latest: Arc<Mutex<Vec<GpuInfo>>>,
+    seq: Arc<AtomicU64>,
+}
+
+impl GpuStream {
+    fn spawn() -> GpuStream {
+        let latest: Arc<Mutex<Vec<GpuInfo>>> = Arc::new(Mutex::new(Vec::new()));
+        let seq = Arc::new(AtomicU64::new(0));
+        let l = Arc::clone(&latest);
+        let s = Arc::clone(&seq);
+        thread::spawn(move || {
+            loop {
+                let gpus = read_gpus(Path::new("/sys"));
+                *l.lock().unwrap() = gpus;
+                s.fetch_add(1, Ordering::Relaxed);
+                thread::sleep(Duration::from_secs(2));
+            }
+        });
+        GpuStream { latest, seq }
+    }
+
+    fn take(&self, seen: &mut u64) -> Option<Vec<GpuInfo>> {
+        let now = self.seq.load(Ordering::Relaxed);
+        if now == *seen {
+            return None;
+        }
+        *seen = now;
+        Some(self.latest.lock().unwrap().clone())
+    }
+}
+
 // ---------------------------------------------------------------- app
 
 pub struct App {
@@ -259,6 +298,15 @@ pub struct App {
     readout_cpu: String,
     readout_mem: String,
     readout_net: String,
+    // S06: discos (chart I/O por mount) + GPUs (stream próprio)
+    hist_disks: HashMap<String, charts::Hist>,
+    disk_scale: HashMap<String, f64>,
+    gpu_stream: GpuStream,
+    gpu_seen: u64,
+    gpus: Vec<GpuInfo>,
+    gpu_hist: Vec<charts::Hist>,
+    gpu_pw_hist: Vec<charts::Hist>,
+    gpu_peak: Vec<f64>,
 }
 
 impl App {
@@ -282,6 +330,14 @@ impl App {
             readout_cpu: String::new(),
             readout_mem: String::new(),
             readout_net: String::new(),
+            hist_disks: HashMap::new(),
+            disk_scale: HashMap::new(),
+            gpu_stream: GpuStream::spawn(),
+            gpu_seen: 0,
+            gpus: Vec::new(),
+            gpu_hist: Vec::new(),
+            gpu_pw_hist: Vec::new(),
+            gpu_peak: Vec::new(),
         };
         (app, Task::none())
     }
@@ -292,6 +348,20 @@ impl App {
                 if let Some(snap) = self.stream.take(&mut self.seen) {
                     self.ingest(&snap);
                     self.snap = Some(snap);
+                }
+                if let Some(gpus) = self.gpu_stream.take(&mut self.gpu_seen) {
+                    self.gpu_hist.resize(gpus.len(), charts::Hist::new());
+                    self.gpu_pw_hist.resize(gpus.len(), charts::Hist::new());
+                    self.gpu_peak.resize(gpus.len(), 0.0);
+                    for (i, g) in gpus.iter().enumerate() {
+                        self.gpu_hist[i].push(&[g.util]);
+                        self.gpu_pw_hist[i].push(&[g.power_w.unwrap_or(0.0)]);
+                        if let Some(pw) = g.power_w {
+                            // escala persegue o pico (mín 30 W)
+                            self.gpu_peak[i] = self.gpu_peak[i].max(pw * 1.25).max(30.0);
+                        }
+                    }
+                    self.gpus = gpus;
                 }
             }
             Message::GoTo(page) => self.page = page,
@@ -396,6 +466,17 @@ impl App {
                 charts::human_bytes(tx)
             )
         };
+
+        // DISCOS: um chart I/O por mount (read/write, escala peak×1.25)
+        for d in &s.disks {
+            let hist = self.hist_disks.entry(d.mount.clone()).or_default();
+            hist.push(&[d.read_mbs, d.write_mbs]);
+            let peak = self
+                .disk_scale
+                .entry(d.mount.clone())
+                .or_insert(d.read_mbs.max(d.write_mbs).max(1.0) * 1.25);
+            *peak = charts::ease(*peak, d.read_mbs.max(d.write_mbs).max(1.0) * 1.25);
+        }
     }
 
     fn subscription(&self) -> iced::Subscription<Message> {
@@ -417,6 +498,7 @@ impl App {
             "mem_total": s.map(|s| s.mem.total),
             "ifaces": s.map(|s| s.net.len()),
             "disks": s.map(|s| s.disks.len()),
+            "gpus": self.gpus.len(),
         })
     }
 
@@ -440,7 +522,10 @@ impl App {
             Page::Cpu => self.view_cpu(),
             Page::Mem => self.view_mem(),
             Page::Net => self.view_net(),
-            other => placeholder(other),
+            Page::Disks => self.view_disks(),
+            Page::Gpu => self.view_gpu(),
+            Page::Temps => self.view_temps(),
+            Page::Processos => self.view_processos(),
         };
 
         container(
@@ -770,6 +855,227 @@ impl App {
             .into(),
         ))
         .into()
+    }
+
+    /// Página discos: um bloco por mount — ocupação + nível + chart
+    /// I/O (read/write em MB/s).
+    fn view_disks(&self) -> Element<'_, Message> {
+        let Some(s) = &self.snap else {
+            return reading();
+        };
+
+        let blocks: Vec<Element<'_, Message>> = s
+            .disks
+            .iter()
+            .map(|d| {
+                let total = d.total as f64;
+                let frac = if total > 0.0 {
+                    (d.used as f64 / total).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let values = self
+                    .hist_disks
+                    .get(&d.mount)
+                    .map(|h| h.rows())
+                    .unwrap_or_default();
+                let data = ChartData {
+                    defs: vec![
+                        charts::SeriesDef {
+                            name: "read".to_string(),
+                            color: charts::NET_RX,
+                            width: 1.4,
+                        },
+                        charts::SeriesDef {
+                            name: "write".to_string(),
+                            color: charts::NET_TX,
+                            width: 1.4,
+                        },
+                    ],
+                    values,
+                    scale: self.disk_scale.get(&d.mount).copied().unwrap_or(1.0),
+                    mirror: false,
+                    stacked: false,
+                    mode: None,
+                    fmt: AxisFmt::Mbs,
+                    readout: String::new(),
+                };
+                column![
+                    row![
+                        text(trunc(&d.mount, 24)).size(14),
+                        Space::new().width(Fill),
+                        text(format!(
+                            "{:.0}% de {}",
+                            frac * 100.0,
+                            charts::human_bytes(d.total as f64)
+                        ))
+                        .size(12)
+                        .color(MUTED),
+                    ]
+                    .align_y(Center),
+                    text(format!(
+                        "↓ {:.1}M/s   ↑ {:.1}M/s   ·   util {:.0}%",
+                        d.read_mbs, d.write_mbs, d.util_pct
+                    ))
+                    .size(12)
+                    .color(MUTED),
+                    level_bar(frac),
+                    charts::chart(data, 110.0),
+                ]
+                .spacing(6)
+                .into()
+            })
+            .collect();
+
+        scrollable(card("DISCOS", Column::from_iter(blocks).spacing(14).into())).into()
+    }
+
+    /// Página GPU: util + potência por card, barra de VRAM.
+    fn view_gpu(&self) -> Element<'_, Message> {
+        if self.gpus.is_empty() {
+            return card(
+                "GPU",
+                column![
+                    text("nenhuma GPU suportada (nvidia-smi / amdgpu)")
+                        .size(13)
+                        .color(MUTED)
+                ]
+                .spacing(10)
+                .into(),
+            )
+            .into();
+        }
+
+        let blocks: Vec<Element<'_, Message>> = self
+            .gpus
+            .iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let util = ChartData {
+                    defs: vec![charts::SeriesDef {
+                        name: "util".to_string(),
+                        color: charts::TOTAL,
+                        width: 1.8,
+                    }],
+                    values: self.gpu_hist.get(i).map(|h| h.rows()).unwrap_or_default(),
+                    scale: 100.0,
+                    mirror: false,
+                    stacked: false,
+                    mode: None,
+                    fmt: AxisFmt::Percent,
+                    readout: String::new(),
+                };
+                let power = ChartData {
+                    defs: vec![charts::SeriesDef {
+                        name: "potência".to_string(),
+                        color: charts::FREQ,
+                        width: 1.6,
+                    }],
+                    values: self
+                        .gpu_pw_hist
+                        .get(i)
+                        .map(|h| h.rows())
+                        .unwrap_or_default(),
+                    scale: self.gpu_peak.get(i).copied().unwrap_or(30.0).max(30.0),
+                    mirror: false,
+                    stacked: false,
+                    mode: None,
+                    fmt: AxisFmt::Watts,
+                    readout: String::new(),
+                };
+
+                let mut stats = format!("{:.0}%", g.util);
+                if g.temp > 0.0 {
+                    stats.push_str(&format!("  ·  {:.0}°C", g.temp));
+                }
+                if let Some(pw) = g.power_w {
+                    stats.push_str(&format!("  ·  {:.0}W", pw));
+                }
+                let memfrac = if g.mem_total > 0.0 {
+                    g.mem_used / g.mem_total
+                } else {
+                    0.0
+                };
+
+                column![
+                    row![
+                        text(g.name.clone()).size(14),
+                        Space::new().width(Fill),
+                        text(stats).size(12).color(MUTED),
+                    ]
+                    .align_y(Center),
+                    charts::chart(util, 110.0),
+                    row![
+                        text("VRAM").size(12).color(MUTED),
+                        Space::new().width(Fill),
+                        text(format!(
+                            "{} / {}",
+                            charts::human_bytes(g.mem_used),
+                            charts::human_bytes(g.mem_total)
+                        ))
+                        .size(12)
+                        .color(MUTED),
+                    ]
+                    .align_y(Center),
+                    level_bar(memfrac),
+                    text("potência").size(12).color(MUTED),
+                    charts::chart(power, 72.0),
+                ]
+                .spacing(6)
+                .into()
+            })
+            .collect();
+
+        scrollable(card("GPU", Column::from_iter(blocks).spacing(14).into())).into()
+    }
+
+    /// Página temperaturas: uma linha por sensor (≥70 âmbar, ≥85
+    /// quente), NVMe junto.
+    fn view_temps(&self) -> Element<'_, Message> {
+        let Some(s) = &self.snap else {
+            return reading();
+        };
+
+        let mut rows: Vec<Element<'_, Message>> = Vec::new();
+        let push_temp = |rows: &mut Vec<Element<'_, Message>>, key: String, v: f64| {
+            let color = if v >= 85.0 {
+                Color::from_rgb(0.94, 0.42, 0.35)
+            } else if v >= 70.0 {
+                Color::from_rgb(0.95, 0.72, 0.32)
+            } else {
+                TEXT
+            };
+            rows.push(
+                row![
+                    text(key).size(13),
+                    Space::new().width(Fill),
+                    text(format!("{v:.0}°C")).size(13).color(color),
+                ]
+                .align_y(Center)
+                .into(),
+            );
+        };
+        for (key, v) in &s.temps {
+            push_temp(&mut rows, key.clone(), *v);
+        }
+        for (key, v) in &s.nvme {
+            push_temp(&mut rows, key.clone(), *v);
+        }
+
+        scrollable(card(
+            "TEMPERATURAS",
+            if rows.is_empty() {
+                column![text("—").size(13).color(MUTED)].spacing(10).into()
+            } else {
+                Column::from_iter(rows).spacing(8).into()
+            },
+        ))
+        .into()
+    }
+
+    /// Página processos: tabela chega no S07.
+    fn view_processos(&self) -> Element<'_, Message> {
+        placeholder(Page::Processos)
     }
 }
 
