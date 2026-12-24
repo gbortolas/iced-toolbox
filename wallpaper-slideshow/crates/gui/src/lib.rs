@@ -7,7 +7,9 @@
 //! wallpaper) vive no `ws-core` — a UI só lê `status`/`list` e chama as
 //! ações (T08). Textos em pt (o i18n pt/en vem com o T08/T09).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use iced::border;
 use iced::widget::container;
@@ -25,6 +27,9 @@ use ws_core::{
     paths::{self, Paths},
     status,
 };
+
+mod thumbs;
+use thumbs::{CHUNK, ThumbLoader};
 
 // ---------------------------------------------------------------- janela
 
@@ -85,8 +90,20 @@ pub enum Message {
     IntervalApplied,
     /// Recarrega status + lista (menu ⟳ / após ação).
     Reload,
+    /// Thumbs decodificados (chunks de CHUNK por task).
+    ThumbsReady(Vec<(PathBuf, Option<Handle>)>),
     /// Fecha o toast.
     DismissToast,
+}
+
+/// Estado do thumb de uma imagem na galeria.
+#[derive(Clone)]
+enum ThumbSlot {
+    /// Pedido em voo (decode em task).
+    Loading,
+    Ready(Handle),
+    /// Fonte sumiu/estranha: card vazio, sem retry.
+    Failed,
 }
 
 /// Uma imagem da galeria.
@@ -115,6 +132,8 @@ pub struct App {
     next: Option<PathBuf>,
     // galeria
     images: Vec<ImageRow>,
+    loader: Arc<ThumbLoader>,
+    thumbs: HashMap<PathBuf, ThumbSlot>,
     // toast
     toast: Option<String>,
 }
@@ -136,6 +155,8 @@ impl App {
             current_name: None,
             next: None,
             images: Vec::new(),
+            loader: Arc::new(ThumbLoader::new()),
+            thumbs: HashMap::new(),
             toast: None,
         };
         // Carga inicial síncrona (status + lista são baratos; o
@@ -155,7 +176,7 @@ impl App {
             }
             Message::ListLoaded(rows) => {
                 self.images = rows;
-                Task::none()
+                self.thumb_tasks()
             }
             Message::ThumbClicked(path) => {
                 // T08: pick + set_wallpaper + save_state.
@@ -187,6 +208,16 @@ impl App {
                 self.reload_task()
             }
             Message::Reload => self.reload_task(),
+            Message::ThumbsReady(items) => {
+                for (path, handle) in items {
+                    let slot = match handle {
+                        Some(h) => ThumbSlot::Ready(h),
+                        None => ThumbSlot::Failed,
+                    };
+                    self.thumbs.insert(path, slot);
+                }
+                Task::none()
+            }
             Message::DismissToast => {
                 self.toast = None;
                 Task::none()
@@ -211,17 +242,64 @@ impl App {
         self.timer_next = st["timer"]["next_elapse"].as_str().map(|s| s.to_string());
     }
 
-    /// Recarrega status + lista (assíncrono, em duas tasks).
+    /// Recarrega status + lista (assíncrono, em duas tasks). O task da
+    /// lista também faz o sweep do cache de thumbs.
     fn reload_task(&self) -> Task<Message> {
         let paths_a = self.paths.clone();
         let paths_b = self.paths.clone();
+        let loader = Arc::clone(&self.loader);
         Task::batch([
             Task::perform(
                 async move { status::build_status(&paths_a) },
                 Message::StatusLoaded,
             ),
-            Task::perform(async move { rows_for(&paths_b) }, Message::ListLoaded),
+            Task::perform(
+                async move {
+                    let rows = rows_for(&paths_b);
+                    let paths: Vec<PathBuf> = rows.iter().map(|r| r.path.clone()).collect();
+                    loader.sweep(&paths);
+                    rows
+                },
+                Message::ListLoaded,
+            ),
         ])
+    }
+
+    /// Pede os thumbs que faltam: chunks de `CHUNK` paths por task
+    /// (≈ os 8 workers do GTK). Paths já pedidos/prontos não voltam.
+    fn thumb_tasks(&mut self) -> Task<Message> {
+        let missing: Vec<PathBuf> = self
+            .images
+            .iter()
+            .filter(|i| !self.thumbs.contains_key(&i.path))
+            .map(|i| i.path.clone())
+            .collect();
+        if missing.is_empty() {
+            return Task::none();
+        }
+        for p in &missing {
+            self.thumbs.insert(p.clone(), ThumbSlot::Loading);
+        }
+        let tasks = missing
+            .chunks(CHUNK)
+            .map(|chunk| {
+                let loader = Arc::clone(&self.loader);
+                let chunk = chunk.to_vec();
+                Task::perform(
+                    async move {
+                        chunk
+                            .into_iter()
+                            .map(|p| {
+                                let h = loader.get(&p);
+                                (p, h)
+                            })
+                            .collect::<Vec<_>>()
+                    },
+                    Message::ThumbsReady,
+                )
+            })
+            .collect::<Vec<_>>();
+        Task::batch(tasks)
     }
 
     /// Estado vivo pro painel do window-server (vai em `state` no GET /).
@@ -367,11 +445,19 @@ impl App {
     /// Card de thumbnail: 168×100, imagem em cover, badge "● no desktop"
     /// quando é a atual. (T07: ThumbLoader com cache em disco.)
     fn thumb(&self, img: &ImageRow) -> Element<'_, Message> {
-        let picture: Element<Message> = Image::new(Handle::from_path(&img.path))
-            .content_fit(ContentFit::Cover)
-            .width(168)
-            .height(100)
-            .into();
+        let picture: Element<Message> = match self.thumbs.get(&img.path) {
+            Some(ThumbSlot::Ready(h)) => Image::new(h.clone())
+                .content_fit(ContentFit::Cover)
+                .width(168)
+                .height(100)
+                .into(),
+            _ => Container::new(Text::new(img.name.clone()).size(9))
+                .width(168)
+                .height(100)
+                .center_x(Fill)
+                .center_y(Fill)
+                .into(),
+        };
 
         let card: Element<Message> = if img.is_current {
             Column::new()

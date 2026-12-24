@@ -426,19 +426,40 @@ fn window_mode(args: &[String]) -> i32 {
     let h = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(780);
     let decorations = !args.iter().any(|a| a == "--no-decorations");
 
-    let out = std::io::stdout();
-    let result = run_with(title, (w, h), decorations, move |v| {
-        let mut lock = out.lock();
-        let _ = writeln!(lock, "{v}");
-        let _ = lock.flush();
-    });
-    match result {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("window-server: janela «{title}» saiu: {e:?}");
-            1
+    // Corrida do iced_winit 0.14.1 na criação da janela: um evento proxy
+    // que chega enquanto o compositor está sendo criado reentra no
+    // process_event, e a surface é configurada duas vezes — o wgpu panic
+    // ("Invalid surface" em Surface::configure). Raro, mas fatal: tenta de
+    // novo com um runtime iced fresquinho.
+    for attempt in 1..=3 {
+        let out = std::io::stdout();
+        let title_owned = title.to_string();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_with(&title_owned, (w, h), decorations, move |v| {
+                let mut lock = out.lock();
+                let _ = writeln!(lock, "{v}");
+                let _ = lock.flush();
+            })
+        }));
+        match result {
+            Err(_) if attempt < 3 => {
+                eprintln!(
+                    "window-server: janela «{title}» caiu na criação \
+                     (corrida iced_winit); tentando de novo ({attempt}/3)"
+                );
+            }
+            Err(_) => {
+                eprintln!("window-server: janela «{title}» panicou 3× na criação");
+                return 1;
+            }
+            Ok(Ok(())) => return 0,
+            Ok(Err(e)) => {
+                eprintln!("window-server: janela «{title}» saiu: {e:?}");
+                return 1;
+            }
         }
     }
+    1
 }
 
 fn main() {
