@@ -10,9 +10,10 @@
 //! pra isso; aqui o core roda direto numa task própria (1 leitura/s) e
 //! a janela polla o último snapshot a cada 250ms.
 //!
-//! S04 é o esqueleto: janela, stream, nav e a página geral com os
-//! números reais. Charts (S05), discos/gpu/temps (S06), processos
-//! (S07), i18n + polish (S08).
+//! S04 trouxe o esqueleto (janela, stream, nav, geral); S05 os charts
+//! de canvas (port do Chart cairo: easing de escala, stacked, mirror,
+//! heat, hover) + as páginas cpu/mem/net. Discos/gpu/temps chegam no
+//! S06, processos no S07, i18n + polish no S08.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,7 +23,7 @@ use std::time::Duration;
 use iced::border::Radius;
 use iced::widget::rule;
 use iced::widget::{
-    Button, Container, Row, Space, button, column, container, row, scrollable, text,
+    Button, Container, PickList, Row, Space, button, column, container, row, scrollable, text,
 };
 use iced::{
     Background, Border, Center, Color, Element, Fill, Length, Padding, Size, Task, Theme,
@@ -32,6 +33,9 @@ use serde_json::{Value, json};
 
 use sm_core::backend::LinuxBackend;
 use sm_core::sampler::{Sampler, Snapshot};
+
+mod charts;
+use charts::{AxisFmt, ChartData, DrawMode, Hist};
 
 // ---------------------------------------------------------------- janela
 
@@ -164,6 +168,16 @@ impl Page {
             Page::Processos => "processos",
         }
     }
+
+    /// `SYSTEM_MONITOR_PAGE=cpu` abre direto na página (o GTK tinha o
+    /// SYSTEM_MONITOR_TAB; útil pra teste de campo e screenshots).
+    fn from_env() -> Option<Page> {
+        let slug = std::env::var("SYSTEM_MONITOR_PAGE").ok()?;
+        Page::ALL
+            .iter()
+            .find(|(p, _)| p.slug() == slug)
+            .map(|(p, _)| *p)
+    }
 }
 
 // ---------------------------------------------------------------- messages
@@ -174,6 +188,10 @@ pub enum Message {
     Tick,
     /// Troca de página.
     GoTo(Page),
+    /// Modo do chart de CPU: total / núcleos / heat.
+    CpuMode(DrawMode),
+    /// Interface do chart de rede ('auto' = soma de todas).
+    NetIface(String),
 }
 
 // ---------------------------------------------------------------- stream
@@ -226,15 +244,44 @@ pub struct App {
     snap: Option<Snapshot>,
     seen: u64,
     stream: Stream,
+    // charts (S05): histórico + easing de escala + estado das páginas
+    hist_cpu: Hist,
+    hist_freq: Hist,
+    hist_mem: Hist,
+    hist_net: Hist,
+    cpu_shown: f64,
+    freq_shown: f64,
+    mem_shown: f64,
+    net_shown: f64,
+    cpu_mode: DrawMode,
+    net_sel: String,
+    ncore: usize,
+    readout_cpu: String,
+    readout_mem: String,
+    readout_net: String,
 }
 
 impl App {
     fn new() -> (App, Task<Message>) {
         let app = App {
-            page: Page::default(),
+            page: Page::from_env().unwrap_or_default(),
             snap: None,
             seen: 0,
             stream: Stream::spawn(false),
+            hist_cpu: Hist::new(),
+            hist_freq: Hist::new(),
+            hist_mem: Hist::new(),
+            hist_net: Hist::new(),
+            cpu_shown: 0.0,
+            freq_shown: 0.0,
+            mem_shown: 0.0,
+            net_shown: 0.0,
+            cpu_mode: DrawMode::default(),
+            net_sel: "auto".to_string(),
+            ncore: 0,
+            readout_cpu: String::new(),
+            readout_mem: String::new(),
+            readout_net: String::new(),
         };
         (app, Task::none())
     }
@@ -243,12 +290,112 @@ impl App {
         match msg {
             Message::Tick => {
                 if let Some(snap) = self.stream.take(&mut self.seen) {
+                    self.ingest(&snap);
                     self.snap = Some(snap);
                 }
             }
             Message::GoTo(page) => self.page = page,
+            Message::CpuMode(mode) => self.cpu_mode = mode,
+            Message::NetIface(iface) => self.net_sel = iface,
         }
         Task::none()
+    }
+
+    /// Um snapshot novo chegou: alimenta os históricos, easa as
+    // escalas e monta os readouts (a mesma matemática do _on_snap
+    // GTK).
+    fn ingest(&mut self, s: &Snapshot) {
+        // CPU: núcleos + total destacada
+        if self.ncore == 0 {
+            self.ncore = s.cpu.cores.len();
+        }
+        let mut vals = s.cpu.cores.clone();
+        vals.push(s.cpu.total);
+        self.hist_cpu.push(&vals);
+        self.cpu_shown = charts::ease(self.cpu_shown, 100.0);
+        let freqs = &s.cpu.freq_cur;
+        let avg_ghz = if freqs.is_empty() {
+            0.0
+        } else {
+            freqs.iter().sum::<f64>() / freqs.len() as f64 / 1000.0
+        };
+        self.readout_cpu = format!(
+            "{:.1}%{}",
+            s.cpu.total,
+            if freqs.is_empty() {
+                String::new()
+            } else {
+                format!("  ·  {avg_ghz:.2} GHz")
+            }
+        );
+        self.hist_freq.push(&[avg_ghz]);
+        let fmax = s.cpu.freq_max.iter().copied().fold(0.0f64, f64::max);
+        self.freq_shown = charts::ease(
+            self.freq_shown,
+            if fmax > 0.0 { fmax / 1000.0 } else { 1.0 },
+        );
+
+        // MEMÓRIA: app/cache/avail empilhados fechando no total
+        let cache = s.mem.buffers as f64 + s.mem.cached as f64;
+        let app = (s.mem.used as f64 - cache).max(0.0);
+        let avail = (s.mem.total as f64 - app - cache).max(0.0);
+        self.hist_mem.push(&[app, cache, avail]);
+        self.mem_shown = charts::ease(self.mem_shown, s.mem.total as f64);
+        self.readout_mem = format!(
+            "{} / {}",
+            charts::human_bytes(s.mem.used as f64),
+            charts::human_bytes(s.mem.total as f64)
+        );
+
+        // REDE: 'auto' soma tudo; espelhado rx acima / −tx abaixo
+        let mut ifaces: Vec<&str> = s.net.iter().map(|d| d.iface.as_str()).collect();
+        ifaces.sort();
+        let sel = if ifaces.contains(&self.net_sel.as_str()) {
+            self.net_sel.as_str()
+        } else {
+            "auto"
+        };
+        let (rx, tx) = if sel == "auto" {
+            (
+                s.net.iter().map(|d| d.rx).sum(),
+                s.net.iter().map(|d| d.tx).sum(),
+            )
+        } else {
+            s.net
+                .iter()
+                .find(|d| d.iface == sel)
+                .map(|d| (d.rx, d.tx))
+                .unwrap_or((0.0, 0.0))
+        };
+        self.hist_net.push(&[rx, -tx]);
+        self.net_shown = charts::ease(self.net_shown, rx.max(tx).max(10240.0) * 1.15);
+        self.readout_net = if sel == "auto" {
+            let mut top: Vec<_> = s.net.iter().filter(|d| d.rx + d.tx > 0.0).collect();
+            top.sort_by(|a, b| (b.rx + b.tx).partial_cmp(&(a.rx + a.tx)).unwrap());
+            top.truncate(3);
+            if top.is_empty() {
+                "—".to_string()
+            } else {
+                top.iter()
+                    .map(|d| {
+                        format!(
+                            "{} {} ↓  {} ↑",
+                            d.iface,
+                            charts::human_bytes(d.rx),
+                            charts::human_bytes(d.tx)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("  ·  ")
+            }
+        } else {
+            format!(
+                "{}  {} ↓  {} ↑",
+                sel,
+                charts::human_bytes(rx),
+                charts::human_bytes(tx)
+            )
+        };
     }
 
     fn subscription(&self) -> iced::Subscription<Message> {
@@ -290,6 +437,9 @@ impl App {
 
         let body = match self.page {
             Page::Geral => self.view_geral(),
+            Page::Cpu => self.view_cpu(),
+            Page::Mem => self.view_mem(),
+            Page::Net => self.view_net(),
             other => placeholder(other),
         };
 
@@ -430,23 +580,206 @@ impl App {
         );
 
         scrollable(
-            column![
-                metrics,
-                row![net_card, disks_card, temps_card].spacing(12),
-            ]
-            .spacing(12),
+            column![metrics, row![net_card, disks_card, temps_card].spacing(12),].spacing(12),
         )
+        .into()
+    }
+
+    /// Séries do chart de CPU: um hue por núcleo + a total destacada.
+    fn cpu_defs(&self) -> Vec<charts::SeriesDef> {
+        let mut defs: Vec<charts::SeriesDef> = (0..self.ncore)
+            .map(|i| charts::SeriesDef {
+                name: format!("core{i}"),
+                color: charts::core_color(i, self.ncore),
+                width: 1.0,
+            })
+            .collect();
+        defs.push(charts::SeriesDef {
+            name: "total".to_string(),
+            color: charts::TOTAL,
+            width: 2.2,
+        });
+        defs
+    }
+
+    /// Página CPU: chart de núcleos + total (Total/Cores/Heat) e o
+    /// chart fino de frequência média abaixo.
+    fn view_cpu(&self) -> Element<'_, Message> {
+        let data = ChartData {
+            defs: self.cpu_defs(),
+            values: self.hist_cpu.rows(),
+            scale: self.cpu_shown.max(1e-9),
+            mirror: false,
+            stacked: false,
+            mode: Some(self.cpu_mode),
+            fmt: AxisFmt::Percent,
+            readout: self.readout_cpu.clone(),
+        };
+
+        let mut modes = Row::new().spacing(4);
+        for (mode, label) in [
+            (DrawMode::Total, "Total"),
+            (DrawMode::Cores, "Cores"),
+            (DrawMode::Heat, "Heat"),
+        ] {
+            modes = modes.push(pill(label, self.cpu_mode == mode, Message::CpuMode(mode)));
+        }
+
+        let freq = ChartData {
+            defs: vec![charts::SeriesDef {
+                name: "freq".to_string(),
+                color: charts::FREQ,
+                width: 1.6,
+            }],
+            values: self.hist_freq.rows(),
+            scale: self.freq_shown.max(1e-9),
+            mirror: false,
+            stacked: false,
+            mode: None,
+            fmt: AxisFmt::Ghz,
+            readout: String::new(),
+        };
+
+        scrollable(card(
+            "CPU",
+            column![
+                charts::chart(data, 300.0),
+                modes,
+                text("frequência média").size(12).color(MUTED),
+                charts::chart(freq, 72.0),
+            ]
+            .spacing(10)
+            .into(),
+        ))
+        .into()
+    }
+
+    /// Página memória: empilhado app/cache/disponível + faixa de swap.
+    fn view_mem(&self) -> Element<'_, Message> {
+        let Some(s) = &self.snap else {
+            return reading();
+        };
+
+        let data = ChartData {
+            defs: vec![
+                charts::SeriesDef {
+                    name: "app".to_string(),
+                    color: charts::MEM_APP,
+                    width: 1.4,
+                },
+                charts::SeriesDef {
+                    name: "cache".to_string(),
+                    color: charts::MEM_CACHE,
+                    width: 1.4,
+                },
+                charts::SeriesDef {
+                    name: "avail".to_string(),
+                    color: charts::MEM_AVAIL,
+                    width: 1.4,
+                },
+            ],
+            values: self.hist_mem.rows(),
+            scale: self.mem_shown.max(1e-9),
+            mirror: false,
+            stacked: true,
+            mode: None,
+            fmt: AxisFmt::Bytes(""),
+            readout: self.readout_mem.clone(),
+        };
+
+        let swap: Element<'_, Message> = if s.mem.swap_total > 0 {
+            let frac = s.mem.swap_used as f64 / s.mem.swap_total as f64;
+            column![
+                row![
+                    text("swap").size(12).color(MUTED),
+                    Space::new().width(Fill),
+                    text(format!(
+                        "{} / {}",
+                        charts::human_bytes(s.mem.swap_used as f64),
+                        charts::human_bytes(s.mem.swap_total as f64)
+                    ))
+                    .size(12)
+                    .color(MUTED),
+                ],
+                level_bar(frac),
+            ]
+            .spacing(4)
+            .into()
+        } else {
+            row![
+                text("swap").size(12).color(MUTED),
+                Space::new().width(Fill),
+                text("—").size(12).color(MUTED),
+            ]
+            .into()
+        };
+
+        scrollable(card(
+            "MEMÓRIA",
+            column![charts::chart(data, 300.0), swap].spacing(10).into(),
+        ))
+        .into()
+    }
+
+    /// Página rede: rx acima / tx abaixo do zero + seletor de iface.
+    fn view_net(&self) -> Element<'_, Message> {
+        let mut ifaces: Vec<String> = self
+            .snap
+            .as_ref()
+            .map(|s| s.net.iter().map(|d| d.iface.clone()).collect())
+            .unwrap_or_default();
+        ifaces.sort();
+        let options: Vec<String> = std::iter::once("auto".to_string()).chain(ifaces).collect();
+        let sel = if options.contains(&self.net_sel) {
+            self.net_sel.clone()
+        } else {
+            "auto".to_string()
+        };
+
+        let picker = PickList::new(options, Some(sel), Message::NetIface).text_size(13);
+
+        let data = ChartData {
+            defs: vec![
+                charts::SeriesDef {
+                    name: "rx".to_string(),
+                    color: charts::NET_RX,
+                    width: 1.6,
+                },
+                charts::SeriesDef {
+                    name: "tx".to_string(),
+                    color: charts::NET_TX,
+                    width: 1.6,
+                },
+            ],
+            values: self.hist_net.rows(),
+            scale: self.net_shown.max(1e-9),
+            mirror: true,
+            stacked: false,
+            mode: None,
+            fmt: AxisFmt::Bytes("/s"),
+            readout: self.readout_net.clone(),
+        };
+
+        scrollable(card(
+            "REDE",
+            column![
+                row![text("iface").size(12).color(MUTED), picker],
+                charts::chart(data, 320.0),
+            ]
+            .spacing(10)
+            .into(),
+        ))
         .into()
     }
 }
 
 // ---------------------------------------------------------------- widgets
 
-fn nav_button(label: &'static str, page: Page, current: Page) -> Button<'static, Message> {
-    let active = page == current;
+/// Pill de navegação/modo (mesmo style; o msg vem pronto).
+fn pill(label: &'static str, active: bool, msg: Message) -> Button<'static, Message> {
     Button::new(text(label).size(13))
         .padding([6.0, 12.0])
-        .on_press(Message::GoTo(page))
+        .on_press(msg)
         .style(
             move |_theme: &Theme, status: button::Status| button::Style {
                 background: Some(Background::Color(match status {
@@ -463,6 +796,49 @@ fn nav_button(label: &'static str, page: Page, current: Page) -> Button<'static,
                 ..Default::default()
             },
         )
+}
+
+fn nav_button(label: &'static str, page: Page, current: Page) -> Button<'static, Message> {
+    pill(label, page == current, Message::GoTo(page))
+}
+
+/// Barra de nível (swap): trilha escura + preenchimento ACCENT na
+/// fração dada. FillPortion nos dois lados = proporção exata; com 0%
+/// só a trilha (FillPortion(0) comeria tudo no layout do iced).
+fn level_bar(fraction: f64) -> Row<'static, Message> {
+    let pct = (fraction.clamp(0.0, 1.0) * 100.0).round() as u16;
+    let mut bar = row![
+        container(Space::new())
+            .height(6)
+            .width(Length::FillPortion(100 - pct))
+            .style(|_| container::Style {
+                background: Some(Background::Color(Color::from_rgb(0.14, 0.155, 0.19))),
+                border: Border {
+                    width: 1.0,
+                    radius: Radius::new(3.0),
+                    color: BORDER,
+                },
+                ..Default::default()
+            }),
+    ]
+    .spacing(0);
+    if pct > 0 {
+        bar = bar.push(
+            container(Space::new())
+                .height(6)
+                .width(Length::FillPortion(pct))
+                .style(|_| container::Style {
+                    background: Some(Background::Color(ACCENT)),
+                    border: Border {
+                        width: 1.0,
+                        radius: Radius::new(3.0),
+                        color: ACCENT,
+                    },
+                    ..Default::default()
+                }),
+        );
+    }
+    bar
 }
 
 fn metric(label: &'static str, value: String, sub: String) -> Container<'static, Message> {

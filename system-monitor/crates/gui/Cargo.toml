@@ -23,5 +23,5 @@ path = "src/bin/window-server.rs"
 [dependencies]
 sm-core.workspace = true
 window-server = { path = "../../../window-server" }
-iced = { workspace = true, features = ["smol"] }
+iced = { workspace = true, features = ["smol", "canvas"] }
 serde_json = "1.0.157"
