@@ -205,6 +205,8 @@ mod tests {
         .unwrap();
     }
 
+    // statvfs do mount real "/" — fixture Linux, só roda no unix.
+    #[cfg(unix)]
     #[test]
     fn line_deltas_and_disks() {
         let dir = tempfile::tempdir().unwrap();
