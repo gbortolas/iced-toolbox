@@ -28,6 +28,8 @@ use ws_core::{
     status,
 };
 
+mod i18n;
+use i18n::{t, unit_word};
 mod thumbs;
 use thumbs::{CHUNK, ThumbLoader};
 
@@ -249,7 +251,11 @@ impl App {
                 Task::perform(
                     async move {
                         let (ok, text) = cli_run(&args);
-                        let toast = if ok { format!("Modo: {label}") } else { text };
+                        let toast = if ok {
+                            format!("{}: {label}", t("mode"))
+                        } else {
+                            text
+                        };
                         Message::ActionDone {
                             toast,
                             ok,
@@ -264,9 +270,9 @@ impl App {
                 self.timer_enabled = on;
                 let cmd = if on { "enable" } else { "disable" };
                 let toast = if on {
-                    "Slideshow ativado".to_string()
+                    t("slideshow on").to_string()
                 } else {
-                    "Slideshow desativado".to_string()
+                    t("slideshow off").to_string()
                 };
                 Task::perform(
                     async move {
@@ -302,7 +308,12 @@ impl App {
                     async move {
                         let (ok, text) = cli_run(&args);
                         let toast = if ok {
-                            format!("Troca a cada {} {}", value, unit_label(&args[2], value))
+                            format!(
+                                "{} {} {}",
+                                t("switch every"),
+                                value,
+                                unit_word(&args[2], value)
+                            )
                         } else {
                             text
                         };
@@ -326,7 +337,7 @@ impl App {
                     async move {
                         let (ok, text) = cli_run(&args);
                         let toast = if ok {
-                            "Pasta alterada".to_string()
+                            t("folder changed").to_string()
                         } else {
                             text
                         };
@@ -524,13 +535,13 @@ impl App {
             )
             .push(Row::new().width(Fill))
             .push(
-                Button::new("Migrar de 2.x…")
+                Button::new(t("migrate from 2.x…"))
                     .on_press(Message::Migrate)
                     .padding([4.0, 10.0])
                     .style(flat_button),
             )
             .push(
-                Button::new("⟳ recarregar")
+                Button::new(Text::new(format!("⟳ {}", t("reload"))))
                     .on_press(Message::Reload)
                     .padding([4.0, 10.0])
                     .style(flat_button),
@@ -553,7 +564,8 @@ impl App {
         if let Some(n) = self.next.as_ref() {
             top = top.push(
                 Text::new(format!(
-                    "próxima: {}",
+                    "{}: {}",
+                    t("next"),
                     n.file_name()
                         .map(|f| f.to_string_lossy())
                         .unwrap_or_default()
@@ -564,7 +576,7 @@ impl App {
         let top = top
             .push(Row::new().width(Fill))
             .push(
-                Button::new("Trocar agora")
+                Button::new(t("switch now"))
                     .on_press(Message::SwitchNow)
                     .padding([4.0, 12.0])
                     .style(suggested_button),
@@ -581,8 +593,8 @@ impl App {
         let content: Element<Message> = if self.images.is_empty() {
             Container::new(
                 Column::new()
-                    .push(Text::new("Nenhuma imagem").size(18))
-                    .push(Text::new("A pasta escolhida não tem imagens.").size(13))
+                    .push(Text::new(t("no images")).size(18))
+                    .push(Text::new(t("no images hint")).size(13))
                     .spacing(8)
                     .align_x(Center),
             )
@@ -646,13 +658,17 @@ impl App {
                     ..Default::default()
                 }))
                 .push(
-                    Container::new(Text::new("● no desktop").size(9).color(Color::WHITE))
-                        .padding([2.0, 8.0])
-                        .style(|_: &Theme| container::Style {
-                            background: Some(Background::Color(accent())),
-                            border: Border::default().rounded(pill()),
-                            ..Default::default()
-                        }),
+                    Container::new(
+                        Text::new(format!("● {}", t("on desktop")))
+                            .size(9)
+                            .color(Color::WHITE),
+                    )
+                    .padding([2.0, 8.0])
+                    .style(|_: &Theme| container::Style {
+                        background: Some(Background::Color(accent())),
+                        border: Border::default().rounded(pill()),
+                        ..Default::default()
+                    }),
                 )
                 .spacing(3.0)
                 .align_x(Center)
@@ -707,7 +723,7 @@ impl App {
         };
 
         let folder_row = Row::new()
-            .push(Text::new("Pasta").size(14))
+            .push(Text::new(t("folder")).size(14))
             .push(Row::new().width(Fill))
             .push(
                 Button::new(Text::new(self.dir.display().to_string()).size(11))
@@ -735,7 +751,7 @@ impl App {
                 .into()
         };
         let interval_row = Row::new()
-            .push(Text::new("Trocar a cada").size(14))
+            .push(Text::new(t("switch every")).size(14))
             .push(Row::new().width(Fill))
             .push(
                 Row::new()
@@ -773,7 +789,7 @@ impl App {
                     .spacing(4.0),
             )
             .push(
-                Button::new("aplicar")
+                Button::new(t("apply"))
                     .on_press(Message::IntervalApplied)
                     .padding([3.0, 8.0])
                     .style(flat_button),
@@ -782,12 +798,12 @@ impl App {
             .align_y(Center);
 
         let mode_row = Row::new()
-            .push(Text::new("Modo").size(14))
+            .push(Text::new(t("mode")).size(14))
             .push(Row::new().width(Fill))
             .push(
                 Row::new()
                     .push(
-                        Button::new("Aleatório")
+                        Button::new(t("random"))
                             .on_press(Message::ModeChanged(Mode::Shuffle))
                             .padding([4.0, 10.0])
                             .style(if self.mode == Mode::Shuffle {
@@ -797,7 +813,7 @@ impl App {
                             }),
                     )
                     .push(
-                        Button::new("Sequencial")
+                        Button::new(t("sequential"))
                             .on_press(Message::ModeChanged(Mode::Sequential))
                             .padding([4.0, 10.0])
                             .style(if self.mode == Mode::Sequential {
@@ -813,9 +829,9 @@ impl App {
 
         let timer_sub = {
             let mut s = String::from(if self.timer_active {
-                "timer ativo"
+                t("timer active")
             } else {
-                "timer inativo"
+                t("timer inactive")
             });
             if let Some(elapse) = self.timer_next.as_deref() {
                 s = format!("{s} · {elapse}");
@@ -825,7 +841,7 @@ impl App {
         let timer_row = Row::new()
             .push(
                 Column::new()
-                    .push(Text::new("Troca automática").size(14))
+                    .push(Text::new(t("automatic switching")).size(14))
                     .push(Text::new(timer_sub).size(11))
                     .spacing(2.0),
             )
@@ -838,7 +854,7 @@ impl App {
             Column::new()
                 .push(preview)
                 .push(chip)
-                .push(Text::new("Configuração").size(12))
+                .push(Text::new(t("settings")).size(12))
                 .push(folder_row)
                 .push(interval_row)
                 .push(interval_controls)
@@ -879,7 +895,7 @@ fn cli_run(args: &[String]) -> (bool, String) {
             let raw = if ok { out.stdout } else { out.stderr };
             (ok, String::from_utf8_lossy(&raw).trim().to_string())
         }
-        Err(e) => (false, format!("CLI não roda: {e}")),
+        Err(e) => (false, format!("{} ({e})", t("cli not found"))),
     }
 }
 
@@ -891,7 +907,7 @@ fn cli_apply(args: &[String]) -> (bool, String) {
         && let Ok(v) = serde_json::from_str::<Value>(&text)
         && let Some(name) = v["name"].as_str()
     {
-        return (true, format!("Aplicado: {name}"));
+        return (true, format!("{}: {name}", t("applied")));
     }
     (ok, text)
 }
@@ -900,7 +916,7 @@ fn cli_apply(args: &[String]) -> (bool, String) {
 /// Windows) com fallback pro zenity — desktop mínimo sem portal, que é
 /// o caso da máquina de teste. Bloqueante: roda dentro de um task.
 fn pick_folder(current: &std::path::Path) -> Option<PathBuf> {
-    let mut dlg = rfd::FileDialog::new().set_title("Escolher pasta de wallpapers");
+    let mut dlg = rfd::FileDialog::new().set_title(t("choose wallpaper folder"));
     if current.is_dir() {
         dlg = dlg.set_directory(current);
     }
@@ -912,7 +928,7 @@ fn pick_folder(current: &std::path::Path) -> Option<PathBuf> {
         "--file-selection",
         "--directory",
         "--title",
-        "Escolher pasta de wallpapers",
+        t("choose wallpaper folder"),
     ]);
     if current.is_dir() {
         cmd.args(["--filename", &format!("{}/", current.display())]);
@@ -930,25 +946,13 @@ fn pick_folder(current: &std::path::Path) -> Option<PathBuf> {
 }
 
 fn plural_imagem(n: usize) -> &'static str {
-    if n == 1 { "imagem" } else { "imagens" }
+    if n == 1 { t("image") } else { t("images") }
 }
 
 fn mode_label(mode: Mode) -> &'static str {
     match mode {
-        Mode::Shuffle => "Aleatório",
-        Mode::Sequential => "Sequencial",
-    }
-}
-
-fn unit_label(unit: &str, value: u32) -> &str {
-    match (unit, value) {
-        ("s", 1) => "segundo",
-        ("s", _) => "segundos",
-        ("min", 1) => "minuto",
-        ("min", _) => "minutos",
-        ("h", 1) => "hora",
-        ("h", _) => "horas",
-        _ => unit,
+        Mode::Shuffle => t("random"),
+        Mode::Sequential => t("sequential"),
     }
 }
 
