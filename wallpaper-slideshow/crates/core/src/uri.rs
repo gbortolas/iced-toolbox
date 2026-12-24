@@ -52,8 +52,11 @@ mod tests {
             "hash#1.webp",
             "100_percent.jpeg",
         ] {
-            let p = Path::new("/home/x/Pictures/wallpapers").join(name);
-            assert_eq!(path_from_uri(&uri_from_path(&p)), Some(p.clone()), "{name}");
+            let raw = Path::new("/home/x/Pictures/wallpapers").join(name);
+            // No Windows "/home/..." é relativo (sem drive) e o cwd entra
+            // antes do file URI — a volta devolve a forma absoluta.
+            let p = absolute(&raw);
+            assert_eq!(path_from_uri(&uri_from_path(&raw)), Some(p), "{name}");
         }
     }
 

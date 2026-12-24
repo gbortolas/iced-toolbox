@@ -31,7 +31,9 @@ jobs:
       - name: test (linux)
         if: runner.os == 'Linux'
         # window-server sobe janelas de verdade: precisa de display.
-        run: xvfb-run -a cargo test --workspace
+        # Tela maior e 24 bits: o default do xvfb-run (640x480x8) é
+        # apertado pros visuals do wgpu.
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" cargo test --workspace
       - name: test (windows)
         if: runner.os == 'Windows'
         # Os testes de integração (CLI shims, window-server X11) são

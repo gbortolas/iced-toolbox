@@ -64,7 +64,8 @@ impl Fixture {
         http_json("DELETE", &self.url(path), None)
     }
 
-    /// Abre uma janela e espera o probe resolver o wid (até 10s).
+    /// Abre uma janela e espera o probe resolver o wid (até 30s —
+    /// runner de CI com software rendering é lento pra subir o filho).
     fn open_window(&mut self, title: &str, w: u32, h: u32) -> Value {
         let resp = self.post(
             "/window",
@@ -72,7 +73,7 @@ impl Fixture {
         );
         let id = resp["id"].as_u64().expect("id");
         self.titles.push(title.to_string());
-        for _ in 0..100 {
+        for _ in 0..300 {
             let wid = resp["wid"].as_u64().unwrap_or(0);
             if wid != 0 {
                 return resp;
@@ -176,7 +177,7 @@ fn window_server_integration() {
         let wid = resp["wid"].as_u64().unwrap_or(0);
         assert_ne!(wid, 0, "open_and_list: wid resolvido");
 
-        for _ in 0..30 {
+        for _ in 0..100 {
             let listed = f.get("/");
             let wins = listed["windows"].as_array().unwrap();
             if let Some(win) = wins.iter().find(|e| e["id"].as_u64().unwrap() == id)

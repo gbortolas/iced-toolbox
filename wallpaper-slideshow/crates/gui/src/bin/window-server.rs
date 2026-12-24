@@ -761,7 +761,10 @@ fn route(
             vec!["--no-decorations"]
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        // Herdado de propósito: se a janela cair na criação (a corrida
+        // iced_winit), o eprintln do retry e o panic do filho aparecem
+        // no stderr do servidor — visível no terminal/CI.
+        .stderr(Stdio::inherit())
         .spawn()
         {
             Ok(c) => c,
