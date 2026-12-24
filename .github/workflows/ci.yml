@@ -5,17 +5,17 @@ on:
     branches: [main]
   pull_request:
 
-defaults:
-  run:
-    working-directory: wallpaper-slideshow
-
 jobs:
   check:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        project: [wallpaper-slideshow, system-monitor]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -23,7 +23,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: wallpaper-slideshow
+          workspaces: ${{ matrix.project }}
       - name: fmt
         run: cargo fmt --all --check
       - name: clippy
@@ -50,7 +50,14 @@ jobs:
   # Cross-check do alvo Windows a partir do Linux: pega regressões de
   # platform-gate (cfg windows) sem depender do runner windows.
   cross-check-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [wallpaper-slideshow, system-monitor]
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -58,8 +65,7 @@ jobs:
           targets: x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: wallpaper-slideshow
+          workspaces: ${{ matrix.project }}
       - name: check
         run: >
-          cargo check -p ws-core -p wallpaper-slideshow -p ws-gui
-          --target x86_64-pc-windows-gnu
+          cargo check --workspace --target x86_64-pc-windows-gnu

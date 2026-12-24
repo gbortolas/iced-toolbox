@@ -13,7 +13,7 @@ use crate::freq::{Freqs, read_freqs};
 use crate::gpu::{GpuInfo, read_gpus};
 use crate::mem::{MemInfo, read_loadavg, read_meminfo, read_uptime};
 use crate::net::{NetDev, read_netdev};
-use crate::procs::{ProcSnapshot, proc_snapshot};
+use crate::procs::{KillResult, ProcDetails, ProcSnapshot, Signal, proc_snapshot};
 use crate::temps::{read_nvme_temps, read_temps};
 
 /// A fonte de tudo que o monitor lê. Linux: arquivos em /proc e /sys
@@ -47,6 +47,10 @@ pub trait SystemBackend: Send + Sync {
     fn freqs(&self) -> Freqs;
     /// Uma passada em /proc/<pid>/.
     fn proc_snapshot(&self) -> std::io::Result<ProcSnapshot>;
+    /// Detalhes de um processo (o drawer da GUI / `details --json`).
+    fn process_details(&self, pid: u32) -> std::io::Result<Option<ProcDetails>>;
+    /// Envia sinal a um processo.
+    fn kill(&self, pid: u32, sig: Signal) -> KillResult;
     /// GPUs (nvidia primeiro, senão amdgpu).
     fn gpus(&self) -> Vec<GpuInfo>;
 }
@@ -69,6 +73,11 @@ impl Default for LinuxBackend {
 }
 
 impl LinuxBackend {
+    /// Alias de `default()` (mesma API do WindowsBackend::new).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     pub fn with_roots(proc_root: impl Into<PathBuf>, sys_root: impl Into<PathBuf>) -> Self {
         Self {
             proc_root: proc_root.into(),
@@ -133,6 +142,14 @@ impl SystemBackend for LinuxBackend {
 
     fn proc_snapshot(&self) -> std::io::Result<ProcSnapshot> {
         proc_snapshot(&self.proc_root)
+    }
+
+    fn process_details(&self, pid: u32) -> std::io::Result<Option<ProcDetails>> {
+        crate::procs::read_process_details(pid, &self.proc_root)
+    }
+
+    fn kill(&self, pid: u32, sig: Signal) -> KillResult {
+        crate::procs::kill_process(pid, sig)
     }
 
     fn gpus(&self) -> Vec<GpuInfo> {

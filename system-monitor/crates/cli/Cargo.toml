@@ -1,6 +1,6 @@
 [package]
 name = "sm-cli"
-description = "CLI do system-monitor: sample, watch, processes, kill, details, gpu, version"
+description = "CLI do system-monitor: sample, watch, processes, kill, details, gpu, version, gui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,29 @@ authors = ["gbortolas <gbortolas@users.noreply.github.com>"]
 name = "system-monitor"
 path = "src/main.rs"
 
+# .deb via cargo-deb (mesmo padrão do wallpaper-slideshow):
+# `cargo deb -p system-monitor` → target/debian/system-monitor_2.0.0-1_amd64.deb
+[package.metadata.deb]
+maintainer = "gbortolas <gbortolas@users.noreply.github.com>"
+extended-description = """\
+Monitor de sistema para GNOME/Pop!_OS/Windows: CPU, memória, rede, \
+discos, GPUs e processos com gráficos ao vivo em Iced, e o CLI \
+`system-monitor` com `sample/watch/processes/kill/details/gpu` em \
+JSON (schema 1, paridade com o brain Python)."""
+depends = "$auto"
+section = "utils"
+priority = "optional"
+
+# GUIDs do WiX pro .msi (upgrade-guid identifica o produto entre
+# upgrades; path-guid por caminho de instalação).
+[package.metadata.wix]
+upgrade-guid = "EDE2FC56-2603-4586-8F83-5D4A7D652DE6"
+path-guid = "174413A0-2012-4B6D-A2C0-4EAAD9258370"
+license = false
+eula = false
+
 [dependencies]
 sm-core.workspace = true
+sm-gui.workspace = true
 clap.workspace = true
 serde_json = "1.0.157"

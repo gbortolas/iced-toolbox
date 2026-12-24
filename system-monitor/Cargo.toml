@@ -9,6 +9,7 @@ license = "MIT"
 
 [workspace.dependencies]
 sm-core = { path = "crates/core", version = "2.0.0" }
+sm-gui = { path = "crates/gui", version = "2.0.0" }
 clap = { version = "4", features = ["derive"] }
 iced = "0.14"
 

@@ -11,8 +11,10 @@ serde = { version = "1.0.230", features = ["derive"] }
 [target."cfg(unix)".dependencies]
 libc = "0.2"
 
+[target."cfg(windows)".dependencies]
+sysinfo = "0.37"
+
 [dev-dependencies]
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 
-# O backend Windows (sysinfo) entra no S09.

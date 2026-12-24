@@ -6,14 +6,18 @@
 //! este CLI é a superfície de scripting e testes.
 
 use std::io::Write;
-use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use sm_core::VERSION;
-use sm_core::backend::LinuxBackend;
-use sm_core::gpu::{GpuInfo, read_gpus};
+#[cfg(unix)]
+use sm_core::backend::LinuxBackend as Backend;
+#[cfg(windows)]
+use sm_core::backend_win::WindowsBackend as Backend;
+
+use sm_core::backend::SystemBackend;
+use sm_core::gpu::GpuInfo;
 use sm_core::procs::{Order, Signal, SortKey};
 use sm_core::sampler::{Sampler, Snapshot};
 
@@ -91,6 +95,8 @@ enum Cmd {
     },
     /// Imprime a versão
     Version,
+    /// Abre a interface gráfica
+    Gui,
 }
 
 #[derive(clap::ValueEnum, Clone, Copy)]
@@ -155,13 +161,20 @@ fn main() -> ExitCode {
             println!("{VERSION}");
             0
         }
+        Cmd::Gui => match sm_gui::run() {
+            Ok(()) => 0,
+            Err(err) => {
+                eprintln!("gui: {err}");
+                1
+            }
+        },
     })
 }
 
 // ---------------------------------------------------------------- comandos
 
-fn sampler(all_ifaces: bool) -> Sampler<LinuxBackend> {
-    Sampler::new(LinuxBackend::default(), all_ifaces)
+fn sampler(all_ifaces: bool) -> Sampler<Backend> {
+    Sampler::new(Backend::new(), all_ifaces)
 }
 
 fn print_snap(snap: &Snapshot, json: bool) {
@@ -257,15 +270,13 @@ fn cmd_watch(json: bool, count: u32, interval: f64, all_ifaces: bool) -> u8 {
 }
 
 fn cmd_processes(json: bool, interval: f64, sort: SortKey, order: Order, top: usize) -> u8 {
-    let rows =
-        match sm_core::procs::list_processes(Path::new("/proc"), interval, sort, order, None, None)
-        {
-            Ok(rows) => rows,
-            Err(e) => {
-                eprintln!("processes: {e}");
-                return 1;
-            }
-        };
+    let rows = match sm_core::procs::list_processes_b(&Backend::new(), interval, sort, order) {
+        Ok(rows) => rows,
+        Err(e) => {
+            eprintln!("processes: {e}");
+            return 1;
+        }
+    };
     if json {
         println!("{}", serde_json::to_string(&rows).unwrap());
         return 0;
@@ -291,7 +302,7 @@ fn cmd_processes(json: bool, interval: f64, sort: SortKey, order: Order, top: us
 fn cmd_kill(pid: u32, signal: &str, json: bool) -> u8 {
     // Python: SIGNALS.get(args.signal, SIGTERM) — desconhecido cai no TERM.
     let sig = signal.parse::<Signal>().unwrap_or_default();
-    let res = sm_core::procs::kill_process(pid, sig);
+    let res = Backend::new().kill(pid, sig);
     if json {
         println!("{}", serde_json::to_string(&res).unwrap());
         // Python: exit 0 quando ok, 1 quando falha.
@@ -307,7 +318,7 @@ fn cmd_kill(pid: u32, signal: &str, json: bool) -> u8 {
 }
 
 fn cmd_details(pid: u32, json: bool) -> u8 {
-    let det = match sm_core::procs::read_process_details(pid, Path::new("/proc")) {
+    let det = match Backend::new().process_details(pid) {
         Ok(Some(det)) => det,
         Ok(None) => {
             if json {
@@ -361,7 +372,8 @@ fn or_q(s: &str) -> &str {
 }
 
 fn cmd_gpu(json: bool) -> u8 {
-    let gpus: Vec<GpuInfo> = read_gpus(Path::new("/sys"));
+    // GPUs: nvidia-smi nos dois lados; amdgpu via sysfs no Linux.
+    let gpus: Vec<GpuInfo> = Backend::new().gpus();
     if json {
         println!("{}", serde_json::to_string(&gpus).unwrap());
         return 0;

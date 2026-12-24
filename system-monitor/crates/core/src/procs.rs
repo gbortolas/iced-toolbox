@@ -23,6 +23,10 @@ pub fn hz() -> u64 {
     100
 }
 
+/// `ProcInfo::starttime` em ticks desde o boot (Linux) ou epoch em
+/// segundos (Windows — o sysinfo só dá epoch).
+pub const START_EPOCH: bool = cfg!(windows);
+
 /// IO acumulado de um processo (bytes lidos/escritos de /proc/<pid>/io).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct ProcIo {
@@ -43,6 +47,9 @@ pub struct ProcInfo {
     pub vsz: u64,
     pub rss: u64,
     pub uid: Option<u32>,
+    /// Nome do usuário resolvido no backend (Windows: o Uid do
+    /// sysinfo não é u32; o Linux deixa None e usa uid+getpwuid).
+    pub user: Option<String>,
     pub threads: u32,
     pub io: ProcIo,
 }
@@ -149,6 +156,7 @@ pub fn proc_snapshot(root: &Path) -> std::io::Result<ProcSnapshot> {
                 vsz: num(&fields, 20),
                 rss: num(&fields, 21) * 4096,
                 uid,
+                user: None,
                 threads,
                 io: read_io(&d),
             },
@@ -273,7 +281,41 @@ pub fn list_processes(
         None => crate::mem::read_meminfo(root).map(|m| m.total).unwrap_or(0),
     };
     let uptime = uptime.unwrap_or_else(|| crate::mem::read_uptime(root).unwrap_or(0.0));
-    let rates = proc_delta(&prev, &cur, interval);
+    Ok(rows_from(
+        &prev, &cur, interval, mem_total, uptime, sort, order,
+    ))
+}
+
+/// Versão genérica (backend): duas passadas pelo trait — é o que a GUI
+/// e o Windows usam; `list_processes` é a forma Linux com root.
+pub fn list_processes_b<B: crate::backend::SystemBackend>(
+    b: &B,
+    interval: f64,
+    sort: SortKey,
+    order: Order,
+) -> std::io::Result<Vec<ProcRow>> {
+    let prev = b.proc_snapshot()?;
+    std::thread::sleep(Duration::from_secs_f64(interval.max(0.0)));
+    let cur = b.proc_snapshot()?;
+    let mem_total = b.meminfo().map(|m| m.total).unwrap_or(0);
+    let uptime = b.uptime().unwrap_or(0.0);
+    Ok(rows_from(
+        &prev, &cur, interval, mem_total, uptime, sort, order,
+    ))
+}
+
+/// Monta as linhas a partir de duas passadas (deltas de CPU/I-O, % de
+/// memória, elapsed) e ordena.
+fn rows_from(
+    prev: &ProcSnapshot,
+    cur: &ProcSnapshot,
+    interval: f64,
+    mem_total: u64,
+    uptime: f64,
+    sort: SortKey,
+    order: Order,
+) -> Vec<ProcRow> {
+    let rates = proc_delta(prev, cur, interval);
     let hz = hz() as f64;
     let mut rows: Vec<ProcRow> = cur
         .iter()
@@ -286,7 +328,11 @@ pub fn list_processes(
             ProcRow {
                 pid: *pid,
                 ppid: c.ppid,
-                user: c.uid.map(username).unwrap_or_else(|| "?".to_string()),
+                user: c
+                    .user
+                    .clone()
+                    .or_else(|| c.uid.map(username))
+                    .unwrap_or_else(|| "?".to_string()),
                 name: c.name.clone(),
                 cmd: c.cmd.clone(),
                 state: c.state.clone(),
@@ -303,7 +349,11 @@ pub fn list_processes(
                     read: rate.io_read,
                     write: rate.io_write,
                 },
-                elapsed: round1(uptime - c.starttime as f64 / hz),
+                elapsed: round1(if START_EPOCH {
+                    uptime - c.starttime as f64
+                } else {
+                    uptime - c.starttime as f64 / hz
+                }),
             }
         })
         .collect();
@@ -322,7 +372,8 @@ pub fn list_processes(
         Order::Desc => ord(b, a),
         Order::Asc => ord(a, b),
     });
-    Ok(rows)
+
+    rows
 }
 
 /// Nome do dono do uid (getpwuid_r); sem entrada, o uid cru.

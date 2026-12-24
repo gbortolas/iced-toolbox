@@ -1,7 +1,8 @@
 # Workspace de release do cargo-dist: o git root tem um workspace cargo
-# por projeto (wallpaper-slideshow/), então o dist aponta pra lá.
+# por projeto (wallpaper-slideshow/ e system-monitor/), então o dist
+# aponta pra os dois.
 [workspace]
-members = ["cargo:wallpaper-slideshow"]
+members = ["cargo:wallpaper-slideshow", "cargo:system-monitor"]
 
 [dist]
 cargo-dist-version = "0.34.0"

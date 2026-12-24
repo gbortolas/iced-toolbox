@@ -7,10 +7,12 @@
 //! lista com sort → details → kill) e GPU (nvidia-smi + amdgpu sysfs).
 //!
 //! O backend é um trait ([`backend::SystemBackend`]): `LinuxBackend` lê
-//! arquivos; o backend Windows (sysinfo) entra no S09 sem tocar em quem
-//! consome (CLI/GUI).
+//! /proc e /sys; `WindowsBackend` usa o sysinfo (S09) sem tocar em quem
+//! consome (CLI/GUI). `current_backend` é o que cada plataforma usa.
 
 pub mod backend;
+#[cfg(windows)]
+pub mod backend_win;
 pub mod cpu;
 pub mod disk;
 pub mod freq;
@@ -44,4 +46,16 @@ pub fn now_ts() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
+}
+
+/// O backend da plataforma: Linux lê /proc e /sys; Windows sysinfo.
+#[cfg(unix)]
+pub fn current_backend() -> backend::LinuxBackend {
+    backend::LinuxBackend::default()
+}
+
+/// O backend da plataforma: Windows via sysinfo.
+#[cfg(windows)]
+pub fn current_backend() -> backend_win::WindowsBackend {
+    backend_win::WindowsBackend::new()
 }

@@ -16,7 +16,6 @@
 //! S06, processos no S07, i18n + polish no S08.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -36,12 +35,13 @@ use iced::{
 };
 use serde_json::{Value, json};
 
-use sm_core::backend::LinuxBackend;
-use sm_core::gpu::{GpuInfo, read_gpus};
-use sm_core::procs::{
-    Order, ProcDetails, ProcRow, Signal, SortKey, kill_process, list_processes,
-    read_process_details,
-};
+#[cfg(unix)]
+use sm_core::backend::LinuxBackend as Backend;
+use sm_core::backend::SystemBackend;
+#[cfg(windows)]
+use sm_core::backend_win::WindowsBackend as Backend;
+use sm_core::gpu::GpuInfo;
+use sm_core::procs::{Order, ProcDetails, ProcRow, Signal, SortKey, list_processes_b};
 use sm_core::sampler::{Sampler, Snapshot};
 
 mod charts;
@@ -253,7 +253,7 @@ impl Stream {
         let l = Arc::clone(&latest);
         let s = Arc::clone(&seq);
         thread::spawn(move || {
-            let sampler = Sampler::new(LinuxBackend::default(), all_ifaces);
+            let sampler = Sampler::new(Backend::new(), all_ifaces);
             loop {
                 // sample(1.0) já paced: lê, dorme 1s, lê de novo.
                 match sampler.sample(1.0) {
@@ -295,7 +295,7 @@ impl GpuStream {
         let s = Arc::clone(&seq);
         thread::spawn(move || {
             loop {
-                let gpus = read_gpus(Path::new("/sys"));
+                let gpus = Backend::new().gpus();
                 *l.lock().unwrap() = gpus;
                 s.fetch_add(1, Ordering::Relaxed);
                 thread::sleep(Duration::from_secs(2));
@@ -330,15 +330,8 @@ impl ProcStream {
         let s = Arc::clone(&seq);
         thread::spawn(move || {
             loop {
-                let rows = list_processes(
-                    Path::new("/proc"),
-                    0.5,
-                    SortKey::Cpu,
-                    Order::Desc,
-                    None,
-                    None,
-                )
-                .unwrap_or_default();
+                let rows = list_processes_b(&Backend::new(), 0.5, SortKey::Cpu, Order::Desc)
+                    .unwrap_or_default();
                 *l.lock().unwrap() = rows;
                 s.fetch_add(1, Ordering::Relaxed);
                 thread::sleep(Duration::from_millis(1500));
@@ -629,7 +622,7 @@ impl App {
             Message::ProcAskKill(pid) => self.ask_kill(pid),
             Message::ProcKillGo => {
                 if let Some((pid, name)) = self.kill_ask.take() {
-                    let res = kill_process(pid, Signal::Term);
+                    let res = Backend::new().kill(pid, Signal::Term);
                     self.proc_status = if res.ok {
                         tf(
                             t("sig{} sent to {} ({})"),
@@ -648,7 +641,7 @@ impl App {
             }
             Message::ProcKillCancel => self.kill_ask = None,
             Message::ProcDetails(pid) => {
-                if let Ok(Some(det)) = read_process_details(pid, Path::new("/proc")) {
+                if let Ok(Some(det)) = Backend::new().process_details(pid) {
                     self.details = Some(det);
                 } else {
                     self.proc_status = tf(t("process {} is gone"), &[&pid]);
@@ -658,7 +651,7 @@ impl App {
             Message::ProcDetailsKill(sig) => {
                 if let Some(det) = self.details.as_ref() {
                     let (pid, name) = (det.pid, det.name.clone());
-                    let res = kill_process(pid, sig);
+                    let res = Backend::new().kill(pid, sig);
                     self.proc_status = if res.ok {
                         tf(t("sig{} sent to {} ({})"), &[&sig.number(), &name, &pid])
                     } else {
@@ -835,7 +828,7 @@ impl App {
             }
             Key::Named(Named::F5) => {
                 if let Some(pid) = self.selected_pid {
-                    match read_process_details(pid, Path::new("/proc")) {
+                    match Backend::new().process_details(pid) {
                         Ok(Some(det)) => self.details = Some(det),
                         _ => self.proc_status = tf(t("process {} is gone"), &[&pid]),
                     }

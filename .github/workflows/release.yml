@@ -287,6 +287,17 @@ jobs:
       - plan
       - host
     if: ${{ always() && needs.host.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # .deb por projeto (o cargo-dist 0.34 ainda não bundla deb).
+        # project = a pasta; pkg = o package do binário no workspace.
+        project: [wallpaper-slideshow, system-monitor]
+        include:
+          - project: wallpaper-slideshow
+            pkg: wallpaper-slideshow
+          - project: system-monitor
+            pkg: sm-cli
     runs-on: "ubuntu-22.04"
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -297,16 +308,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: wallpaper-slideshow
+          workspaces: ${{ matrix.project }}
       - name: Build .deb
-        working-directory: wallpaper-slideshow
+        working-directory: ${{ matrix.project }}
         run: |
           cargo install cargo-deb --locked
-          cargo deb -p wallpaper-slideshow
+          cargo deb -p ${{ matrix.pkg }}
       - name: Upload to release
         run: >
           gh release upload "${{ needs.plan.outputs.tag }}"
-          wallpaper-slideshow/target/debian/wallpaper-slideshow_*_amd64.deb
+          ${{ matrix.project }}/target/debian/${{ matrix.pkg }}_*_amd64.deb
 
   announce:
     needs:
