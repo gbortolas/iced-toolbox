@@ -23,6 +23,8 @@ use std::thread;
 use std::time::Duration;
 
 use iced::border::Radius;
+use iced::keyboard::{self, Key};
+use iced::widget::operation;
 use iced::widget::rule;
 use iced::widget::{
     Button, Column, Container, PickList, Row, Space, Stack, button, column, container, row,
@@ -43,7 +45,9 @@ use sm_core::procs::{
 use sm_core::sampler::{Sampler, Snapshot};
 
 mod charts;
+mod i18n;
 use charts::{AxisFmt, ChartData, DrawMode, Hist};
+use i18n::{t, tf};
 
 // ---------------------------------------------------------------- janela
 
@@ -154,14 +158,14 @@ pub enum Page {
 
 impl Page {
     const ALL: [(Page, &'static str); 8] = [
-        (Page::Geral, "Geral"),
+        (Page::Geral, "Overview"),
         (Page::Cpu, "CPU"),
-        (Page::Mem, "Memória"),
-        (Page::Net, "Rede"),
-        (Page::Disks, "Discos"),
+        (Page::Mem, "Memory"),
+        (Page::Net, "Network"),
+        (Page::Disks, "Disks"),
         (Page::Gpu, "GPU"),
-        (Page::Temps, "Temperaturas"),
-        (Page::Processos, "Processos"),
+        (Page::Temps, "Temperatures"),
+        (Page::Processos, "Processes"),
     ];
 
     fn slug(self) -> &'static str {
@@ -194,6 +198,9 @@ impl Page {
 pub enum Message {
     /// Tick de 250ms: pega o snapshot novo do stream, se houve.
     Tick,
+    /// Teclapressionada (só chega o que nenhum widget focado comeu —
+    /// `iced::event::listen` descarta Status::Captured).
+    Key(Key, keyboard::Modifiers),
     /// Troca de página.
     GoTo(Page),
     /// Modo do chart de CPU: total / núcleos / heat.
@@ -585,6 +592,7 @@ impl App {
                     self.procs = rows;
                 }
             }
+            Message::Key(key, mods) => return self.on_key(key, mods),
             Message::GoTo(page) => self.page = page,
             Message::CpuMode(mode) => self.cpu_mode = mode,
             Message::NetIface(iface) => self.net_sel = iface,
@@ -618,22 +626,20 @@ impl App {
                 }
             }
             Message::ProcSelect(pid) => self.selected_pid = Some(pid),
-            Message::ProcAskKill(pid) => {
-                let name = self
-                    .procs
-                    .iter()
-                    .find(|r| r.pid == pid)
-                    .map(|r| r.name.clone())
-                    .unwrap_or_else(|| pid.to_string());
-                self.kill_ask = Some((pid, name));
-            }
+            Message::ProcAskKill(pid) => self.ask_kill(pid),
             Message::ProcKillGo => {
                 if let Some((pid, name)) = self.kill_ask.take() {
                     let res = kill_process(pid, Signal::Term);
                     self.proc_status = if res.ok {
-                        format!("sig15 enviado a {name} ({pid})")
+                        tf(
+                            t("sig{} sent to {} ({})"),
+                            &[&Signal::Term.number(), &name, &pid],
+                        )
                     } else {
-                        format!("falha em {pid}: {}", res.error.as_deref().unwrap_or("?"))
+                        tf(
+                            t("failed for {}: {}"),
+                            &[&pid, &res.error.as_deref().unwrap_or("?")],
+                        )
                     };
                     if res.ok && self.selected_pid == Some(pid) {
                         self.selected_pid = None;
@@ -645,7 +651,7 @@ impl App {
                 if let Ok(Some(det)) = read_process_details(pid, Path::new("/proc")) {
                     self.details = Some(det);
                 } else {
-                    self.proc_status = format!("processo {pid} não existe (mais?)");
+                    self.proc_status = tf(t("process {} is gone"), &[&pid]);
                 }
             }
             Message::ProcDetailsClose => self.details = None,
@@ -654,9 +660,12 @@ impl App {
                     let (pid, name) = (det.pid, det.name.clone());
                     let res = kill_process(pid, sig);
                     self.proc_status = if res.ok {
-                        format!("sig{} enviado a {name} ({pid})", sig.number())
+                        tf(t("sig{} sent to {} ({})"), &[&sig.number(), &name, &pid])
                     } else {
-                        format!("falha em {pid}: {}", res.error.as_deref().unwrap_or("?"))
+                        tf(
+                            t("failed for {}: {}"),
+                            &[&pid, &res.error.as_deref().unwrap_or("?")],
+                        )
                     };
                     self.details = None;
                 }
@@ -773,8 +782,83 @@ impl App {
         }
     }
 
+    /// Abre o diálogo de kill de um pid (nome vindo da lista, ou o
+    /// próprio pid se ela já sumiu).
+    fn ask_kill(&mut self, pid: u32) {
+        let name = self
+            .procs
+            .iter()
+            .find(|r| r.pid == pid)
+            .map(|r| r.name.clone())
+            .unwrap_or_else(|| pid.to_string());
+        self.kill_ask = Some((pid, name));
+    }
+
+    /// Atalhos de teclado (paridade GTK): `/` foca a busca, Delete mata
+    /// a seleção, Esc fecha overlay / limpa a busca, F5 recarrega os
+    /// detalhes, Ctrl+1..8 navegam. Só chega o que nenhum widget
+    /// focado capturou (a busca focada digita `/` em vez de dar foco).
+    fn on_key(&mut self, key: Key, mods: keyboard::Modifiers) -> Task<Message> {
+        use iced::keyboard::key::Named;
+
+        // characteres: Ctrl+1..8 navegam; `/` foca a busca (a barra
+        // não é Named — vem como Character).
+        if let Key::Character(c) = key.as_ref() {
+            if mods.control() {
+                if let Ok(idx) = c.parse::<usize>()
+                    && (1..=8).contains(&idx)
+                {
+                    self.page = Page::ALL[idx - 1].0;
+                    return Task::none();
+                }
+            } else if c == "/" && self.page == Page::Processos {
+                return operation::focus(search_id());
+            }
+        }
+
+        match key {
+            Key::Named(Named::Escape) => {
+                if self.kill_ask.is_some() {
+                    self.kill_ask = None;
+                } else if self.details.is_some() {
+                    self.details = None;
+                } else if !self.proc_query.is_empty() {
+                    self.proc_query.clear();
+                }
+                Task::none()
+            }
+            Key::Named(Named::Delete) if self.page == Page::Processos => {
+                if let Some(pid) = self.selected_pid {
+                    self.ask_kill(pid);
+                }
+                Task::none()
+            }
+            Key::Named(Named::F5) => {
+                if let Some(pid) = self.selected_pid {
+                    match read_process_details(pid, Path::new("/proc")) {
+                        Ok(Some(det)) => self.details = Some(det),
+                        _ => self.proc_status = tf(t("process {} is gone"), &[&pid]),
+                    }
+                }
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
     fn subscription(&self) -> iced::Subscription<Message> {
-        iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick)
+        let ticks = iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick);
+        // Teclado: KeyPressed que nenhum widget focado capturou (com a
+        // busca focada, `/` Digita e o atalho nem dispara — sem conflito).
+        let keys = iced::event::listen_with(|event, status, _window| {
+            if let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event
+                && status == iced::event::Status::Ignored
+            {
+                return Some(Message::Key(key, modifiers));
+            }
+            None
+        });
+        iced::Subscription::batch([ticks, keys])
     }
 
     /// Snapshot do painel pro window-server (GET /).
@@ -801,10 +885,27 @@ impl App {
     fn view(&self) -> Element<'_, Message> {
         let mut nav = Row::new().spacing(4);
         for (page, label) in Page::ALL {
-            nav = nav.push(nav_button(label, page, self.page));
+            nav = nav.push(nav_button(t(label), page, self.page));
         }
+
+        // Chips ao vivo no header (CPU/RAM, como os chip_* do GTK).
+        let chips: Element<'_, Message> = match &self.snap {
+            Some(s) => row![
+                chip(format!("CPU {:.0}%", s.cpu.total)),
+                chip(format!(
+                    "RAM {}/{}",
+                    charts::human_bytes(s.mem.used as f64),
+                    charts::human_bytes(s.mem.total as f64)
+                )),
+            ]
+            .spacing(6)
+            .into(),
+            None => Space::new().width(0).into(),
+        };
+
         let header = row![
             text("System Monitor").size(17),
+            chips,
             Space::new().width(Fill),
             nav,
         ]
@@ -863,27 +964,30 @@ impl App {
                 ),
             ),
             metric(
-                "MEMÓRIA",
+                t("MEMORY"),
                 format!("{:.1} GiB", s.mem.used as f64 / GIB),
-                format!(
-                    "de {:.1} GiB · {:.1} GiB disponível",
-                    s.mem.total as f64 / GIB,
-                    s.mem.available as f64 / GIB
+                tf(
+                    t("of {} GiB · {} available"),
+                    &[&(s.mem.total as f64 / GIB), &(s.mem.available as f64 / GIB),],
                 ),
             ),
             metric(
                 "SWAP",
                 format!("{:.1} GiB", s.mem.swap_used as f64 / GIB),
-                format!("de {:.1} GiB", s.mem.swap_total as f64 / GIB),
+                tf(t("of {} GiB"), &[&(s.mem.swap_total as f64 / GIB)]),
             ),
-            metric("UPTIME", human_uptime(s.uptime), "desde o boot".to_string()),
+            metric(
+                "UPTIME",
+                human_uptime(s.uptime),
+                t("since boot").to_string()
+            ),
         ]
         .spacing(12);
 
         let net_card = card(
-            "REDE",
+            t("NETWORK"),
             if s.net.is_empty() {
-                text("— sem interfaces").color(MUTED).into()
+                text(t("— no interfaces")).color(MUTED).into()
             } else {
                 column(s.net.iter().map(|d| {
                     row![
@@ -906,7 +1010,7 @@ impl App {
         let disks_card = card(
             "DISCOS",
             if s.disks.is_empty() {
-                text("— sem mounts").color(MUTED).into()
+                text(t("— no mounts")).color(MUTED).into()
             } else {
                 column(s.disks.iter().map(|d| {
                     row![
@@ -929,9 +1033,9 @@ impl App {
         );
 
         let temps_card = card(
-            "TEMPERATURAS",
+            t("TEMPERATURES"),
             if s.temps.is_empty() && s.nvme.is_empty() {
-                text("— nenhum sensor").color(MUTED).into()
+                text(t("— no sensors")).color(MUTED).into()
             } else {
                 column(
                     s.temps
@@ -1001,7 +1105,11 @@ impl App {
             (DrawMode::Cores, "Cores"),
             (DrawMode::Heat, "Heat"),
         ] {
-            modes = modes.push(pill(label, self.cpu_mode == mode, Message::CpuMode(mode)));
+            modes = modes.push(pill(
+                t(label),
+                self.cpu_mode == mode,
+                Message::CpuMode(mode),
+            ));
         }
 
         let freq = ChartData {
@@ -1024,7 +1132,7 @@ impl App {
             column![
                 charts::chart(data, 300.0),
                 modes,
-                text("frequência média").size(12).color(MUTED),
+                text(t("average frequency")).size(12).color(MUTED),
                 charts::chart(freq, 72.0),
             ]
             .spacing(10)
@@ -1221,7 +1329,11 @@ impl App {
             })
             .collect();
 
-        scrollable(card("DISCOS", Column::from_iter(blocks).spacing(14).into())).into()
+        scrollable(card(
+            t("DISKS"),
+            Column::from_iter(blocks).spacing(14).into(),
+        ))
+        .into()
     }
 
     /// Página GPU: util + potência por card, barra de VRAM.
@@ -1230,7 +1342,7 @@ impl App {
             return card(
                 "GPU",
                 column![
-                    text("nenhuma GPU suportada (nvidia-smi / amdgpu)")
+                    text(t("no supported GPU (nvidia-smi / amdgpu)"))
                         .size(13)
                         .color(MUTED)
                 ]
@@ -1261,7 +1373,7 @@ impl App {
                 };
                 let power = ChartData {
                     defs: vec![charts::SeriesDef {
-                        name: "potência".to_string(),
+                        name: t("power").to_string(),
                         color: charts::FREQ,
                         width: 1.6,
                     }],
@@ -1312,7 +1424,7 @@ impl App {
                     ]
                     .align_y(Center),
                     level_bar(memfrac),
-                    text("potência").size(12).color(MUTED),
+                    text(t("power")).size(12).color(MUTED),
                     charts::chart(power, 72.0),
                 ]
                 .spacing(6)
@@ -1357,7 +1469,7 @@ impl App {
         }
 
         scrollable(card(
-            "TEMPERATURAS",
+            t("TEMPERATURES"),
             if rows.is_empty() {
                 column![text("—").size(13).color(MUTED)].spacing(10).into()
             } else {
@@ -1411,22 +1523,22 @@ impl App {
                 ""
             };
             sort_pills = sort_pills.push(pill(
-                format!("{label}{arrow}"),
+                format!("{}{arrow}", t(label)),
                 self.proc_sort == key,
                 Message::ProcSort(key),
             ));
         }
         let view_pills = row![
-            pill("Lista", !self.tree_mode, Message::ProcViewMode(false)),
-            pill("Árvore", self.tree_mode, Message::ProcViewMode(true)),
+            pill(t("List"), !self.tree_mode, Message::ProcViewMode(false)),
+            pill(t("Tree"), self.tree_mode, Message::ProcViewMode(true)),
         ]
         .spacing(4);
         let collapse_pill: Element<'_, Message> = if self.tree_mode {
             pill(
                 if self.collapsed.is_empty() {
-                    "recolher tudo"
+                    t("collapse all")
                 } else {
-                    "expandir tudo"
+                    t("expand all")
                 },
                 false,
                 Message::ProcToggleAll,
@@ -1438,7 +1550,8 @@ impl App {
 
         let toolbar = column![
             row![
-                text_input("buscar processo…", &self.proc_query)
+                text_input(t("search processes…"), &self.proc_query)
+                    .id(search_id())
                     .on_input(Message::ProcQuery)
                     .padding([7.0, 12.0])
                     .size(13)
@@ -1472,7 +1585,8 @@ impl App {
         .spacing(6);
 
         let status: Element<'_, Message> = if self.proc_status.is_empty() {
-            text(format!("{} processos", self.procs.len()))
+            // contador do que está na tela (a busca filtra, o total não)
+            text(tf(t("{} processes"), &[&rows.len()]))
                 .size(12)
                 .color(MUTED)
                 .into()
@@ -1482,13 +1596,13 @@ impl App {
 
         // ---- tabela
         let header = row![
-            cell("PID", 74, Horizontal::Right),
-            cell("USUÁRIO", 120, Horizontal::Left),
-            cell("CPU %", 62, Horizontal::Right),
-            cell("MEM %", 62, Horizontal::Right),
-            cell("RSS", 84, Horizontal::Right),
-            cell("ST", 36, Horizontal::Left),
-            cell("NOME", Fill, Horizontal::Left),
+            cell(t("PID"), 74, Horizontal::Right),
+            cell(t("USER"), 120, Horizontal::Left),
+            cell(t("CPU %"), 62, Horizontal::Right),
+            cell(t("MEM %"), 62, Horizontal::Right),
+            cell(t("RSS"), 84, Horizontal::Right),
+            cell(t("ST"), 36, Horizontal::Left),
+            cell(t("NAME"), Fill, Horizontal::Left),
             Space::new().width(34),
         ]
         .spacing(6)
@@ -1535,12 +1649,12 @@ impl App {
             let centered: Element<'_, Message> = container(
                 container(
                     column![
-                        text("matar processo?").size(15),
+                        text(t("kill process?")).size(15),
                         text(format!("{name}  (pid {pid})")).size(13).color(MUTED),
                         row![
                             Space::new().width(Fill),
-                            pill("Cancelar", false, Message::ProcKillCancel),
-                            pill("Matar", true, Message::ProcKillGo),
+                            pill(t("Cancel"), false, Message::ProcKillCancel),
+                            pill(t("Kill"), true, Message::ProcKillGo),
                         ]
                         .spacing(6),
                     ]
@@ -1833,7 +1947,7 @@ fn card<'a>(title: &'static str, body: Element<'a, Message>) -> Container<'a, Me
 
 fn reading<'a>() -> Element<'a, Message> {
     container(
-        column![text("lendo /proc e /sys …").size(15).color(MUTED),]
+        column![text(t("reading /proc and /sys …")).size(15).color(MUTED),]
             .spacing(8)
             .width(Fill)
             .align_x(Center),
@@ -1843,6 +1957,26 @@ fn reading<'a>() -> Element<'a, Message> {
     .center_x(Length::Fill)
     .center_y(Length::Fill)
     .into()
+}
+
+/// Id fixo do campo de busca (o atalho `/` foca por ele).
+fn search_id() -> iced::widget::Id {
+    iced::widget::Id::new("sm-search")
+}
+
+/// Chip de status do header (CPU/RAM ao vivo, como os chip_* do GTK).
+fn chip(label: String) -> Container<'static, Message> {
+    container(text(label).size(12).color(MUTED))
+        .padding([3.0, 10.0])
+        .style(|_| container::Style {
+            background: Some(Background::Color(CARD)),
+            border: Border {
+                width: 1.0,
+                radius: Radius::new(999.0),
+                color: BORDER,
+            },
+            ..Default::default()
+        })
 }
 
 fn cell(
@@ -1905,11 +2039,11 @@ fn details_drawer(det: &ProcDetails) -> Container<'static, Message> {
     };
     add("PID", det.pid.to_string(), &mut fields);
     add("PPID", det.ppid.to_string(), &mut fields);
-    add("USUÁRIO", det.user.clone(), &mut fields);
-    add("ESTADO", det.state.clone(), &mut fields);
-    add("THREADS", det.threads.to_string(), &mut fields);
+    add(t("USER"), det.user.clone(), &mut fields);
+    add(t("STATE"), det.state.clone(), &mut fields);
+    add(t("THREADS"), det.threads.to_string(), &mut fields);
     add(
-        "INÍCIO",
+        t("START"),
         det.elapsed
             .map(|e| charts::fmt_ago(e as i64))
             .unwrap_or("—".into()),
@@ -1967,11 +2101,15 @@ fn details_drawer(det: &ProcDetails) -> Container<'static, Message> {
             }),
             row![
                 pill(
-                    "Matar (TERM)",
+                    t("Kill (TERM)"),
                     false,
                     Message::ProcDetailsKill(Signal::Term)
                 ),
-                pill("Matar (-9)", false, Message::ProcDetailsKill(Signal::Kill)),
+                pill(
+                    t("Kill (-9)"),
+                    false,
+                    Message::ProcDetailsKill(Signal::Kill)
+                ),
             ]
             .spacing(6),
         ]
