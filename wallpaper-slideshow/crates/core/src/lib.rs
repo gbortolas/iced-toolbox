@@ -9,9 +9,11 @@
 
 pub mod config;
 pub mod images;
+pub mod migrate;
 pub mod paths;
 pub mod pick;
 pub mod state;
+pub mod status;
 pub mod timer;
 pub mod uri;
 pub mod wallpaper;

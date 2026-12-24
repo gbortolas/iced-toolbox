@@ -4288,6 +4288,9 @@ name = "ws-cli"
 version = "4.0.0"
 dependencies = [
  "clap",
+ "rand",
+ "serde_json",
+ "tempfile",
  "ws-core",
  "ws-gui",
 ]

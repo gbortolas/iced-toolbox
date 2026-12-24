@@ -13,3 +13,8 @@ path = "src/main.rs"
 ws-core.workspace = true
 ws-gui.workspace = true
 clap.workspace = true
+serde_json = "1.0.157"
+rand = "0.10.5"
+
+[dev-dependencies]
+tempfile = "3.27.0"

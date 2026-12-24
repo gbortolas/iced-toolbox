@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::config;
+
 pub const APP_DIR_NAME: &str = "wallpaper-slideshow";
 /// Override do diretório de config (testes e uso manual).
 pub const CONFIG_DIR_ENV: &str = "WALLPAPER_SLIDESHOW_CONFIG_DIR";
@@ -62,6 +64,19 @@ impl Paths {
     /// Estado legado 2.x (uma linha com o caminho), só pra migração.
     pub fn legacy_state_file(&self) -> PathBuf {
         self.config_dir.join("state")
+    }
+
+    /// Dir dos units do usuário (o pai do timer): `~/.config/systemd/user`.
+    pub fn user_unit_dir(&self) -> PathBuf {
+        self.timer_file()
+            .parent()
+            .unwrap_or(Path::new("/"))
+            .to_path_buf()
+    }
+
+    /// `~/.local/bin` (bins legados 2.x/3.0 antes do /usr/bin).
+    pub fn legacy_bin_dir(&self) -> PathBuf {
+        config::home().join(".local/bin")
     }
 }
 
