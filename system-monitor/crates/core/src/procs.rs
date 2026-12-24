@@ -267,7 +267,11 @@ pub fn list_processes(
     let prev = proc_snapshot(root)?;
     std::thread::sleep(Duration::from_secs_f64(interval.max(0.0)));
     let cur = proc_snapshot(root)?;
-    let mem_total = mem.map(|m| m.total).unwrap_or(0);
+    // Python: `mem = mem or read_meminfo(root)` — sem MemInfo, lê o real.
+    let mem_total = match mem {
+        Some(m) => m.total,
+        None => crate::mem::read_meminfo(root).map(|m| m.total).unwrap_or(0),
+    };
     let uptime = uptime.unwrap_or_else(|| crate::mem::read_uptime(root).unwrap_or(0.0));
     let rates = proc_delta(&prev, &cur, interval);
     let hz = hz() as f64;

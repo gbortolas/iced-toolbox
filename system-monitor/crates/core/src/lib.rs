@@ -24,6 +24,9 @@ pub mod temps;
 /// Schema do contrato JSON do snapshot (o mesmo do brain Python 1.x).
 pub const SCHEMA: u32 = 1;
 
+/// Versão do monitor (o `version` do CLI).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// round(x, 1) do Python — suficiente pro contrato (meia-distância
 /// exata é raríssima em jiffies/bytes e os testes usam números limpos).
 pub fn round1(x: f64) -> f64 {

@@ -4,10 +4,14 @@ description = "CLI do system-monitor: sample, watch, processes, kill, details, g
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository = "https://github.com/gbortolas/iced-toolbox"
+authors = ["gbortolas <gbortolas@users.noreply.github.com>"]
 
 [[bin]]
 name = "system-monitor"
 path = "src/main.rs"
 
 [dependencies]
-# sm-core e serde_json entram no S02 (os subcomandos).
+sm-core.workspace = true
+clap.workspace = true
+serde_json = "1.0.157"

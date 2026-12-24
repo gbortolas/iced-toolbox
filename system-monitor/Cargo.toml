@@ -7,6 +7,10 @@ version = "2.0.0"
 edition = "2024"
 license = "MIT"
 
+[workspace.dependencies]
+sm-core = { path = "crates/core", version = "2.0.0" }
+clap = { version = "4", features = ["derive"] }
+
 # Profile do cargo-dist (mesmo padrão do wallpaper-slideshow).
 [profile.dist]
 inherits = "release"
