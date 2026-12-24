@@ -256,7 +256,14 @@ mod x11 {
 
         /// Varre a client list e devolve o que sabe das janelas do nosso PID.
         pub fn probe(&self) -> Vec<ProbeInfo> {
-            let clients = self.get_prop_u32(self.root, self.a.client_list);
+            let mut clients = self.get_prop_u32(self.root, self.a.client_list);
+            if clients.is_empty() {
+                // Sem WM (Xvfb de CI): _NET_CLIENT_LIST é propriedade que o
+                // gerenciador de janelas preenche e, sem ele, fica vazia —
+                // anda na árvore a partir da root (com limite de profundidade)
+                // e deixa o filtro de PID abaixo escolher as nossas janelas.
+                clients = self.tree_windows(self.root, 0);
+            }
             let active = self
                 .get_prop_u32(self.root, self.a.active_window)
                 .first()
@@ -331,6 +338,26 @@ mod x11 {
         /// Geometria fresca de uma janela (pra screenshot).
         pub fn probe_one(&self, wid: u64) -> Option<ProbeInfo> {
             self.probe().into_iter().find(|p| p.wid == wid)
+        }
+
+        /// Walk recursivo da árvore X11 (profundidade limitada) — o
+        /// fallback de probe quando não há WM preenchendo a client list.
+        fn tree_windows(&self, w: u32, depth: u32) -> Vec<u32> {
+            let mut out = Vec::new();
+            if depth >= 6 {
+                return out;
+            }
+            let Ok(cookie) = self.conn.query_tree(w) else {
+                return out;
+            };
+            let Ok(reply) = cookie.reply() else {
+                return out;
+            };
+            for child in &reply.children {
+                out.push(*child);
+                out.extend(self.tree_windows(*child, depth + 1));
+            }
+            out
         }
 
         // ------------------------------------------------------ propriedades

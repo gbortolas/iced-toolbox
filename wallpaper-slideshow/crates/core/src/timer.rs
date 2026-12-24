@@ -451,7 +451,7 @@ impl TimerBackend for SchtasksBackend {
 
     fn active(&self) -> Result<bool, TimerError> {
         // schtasks não tem "active"; a tarefa existe e está habilitada.
-        Ok(self.enabled()?)
+        self.enabled()
     }
 
     fn enabled(&self) -> Result<bool, TimerError> {
