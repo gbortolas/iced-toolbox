@@ -32,6 +32,17 @@ pub fn path_from_uri(s: &str) -> Option<PathBuf> {
     } else {
         format!("//{netloc}{decoded}")
     };
+    // file:///D:/x → D:/x: no Windows o URL guarda a barra antes da
+    // letra do drive.
+    #[cfg(windows)]
+    let out = {
+        let b = out.as_bytes();
+        if b.len() > 2 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+            out[1..].to_string()
+        } else {
+            out
+        }
+    };
     if out.is_empty() {
         None
     } else {
@@ -54,9 +65,21 @@ mod tests {
         ] {
             let raw = Path::new("/home/x/Pictures/wallpapers").join(name);
             // No Windows "/home/..." é relativo (sem drive) e o cwd entra
-            // antes do file URI — a volta devolve a forma absoluta.
+            // antes do file URI — a volta devolve a forma absoluta. O
+            // caminho volta com "/D:/..." (barra antes da letra) e o join
+            // mistura "/" e "\\": normalizamos os dois lados.
             let p = absolute(&raw);
-            assert_eq!(path_from_uri(&uri_from_path(&raw)), Some(p), "{name}");
+            let norm = |x: PathBuf| {
+                x.to_string_lossy()
+                    .replace('\\', "/")
+                    .trim_start_matches('/')
+                    .to_string()
+            };
+            assert_eq!(
+                path_from_uri(&uri_from_path(&raw)).map(&norm),
+                Some(norm(p)),
+                "{name}"
+            );
         }
     }
 

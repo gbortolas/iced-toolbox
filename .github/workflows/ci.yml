@@ -32,8 +32,13 @@ jobs:
         if: runner.os == 'Linux'
         # window-server sobe janelas de verdade: precisa de display.
         # Tela maior e 24 bits: o default do xvfb-run (640x480x8) é
-        # apertado pros visuals do wgpu.
-        run: xvfb-run -a -s "-screen 0 1920x1080x24" cargo test --workspace
+        # apertado pros visuals do wgpu. libxkbcommon-x11: sem ela o
+        # xkbcommon-dl falha no dlopen e a janela do iced cai na criação
+        # (retry do run_with esgota e o probe nunca vê o wid).
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxkbcommon-x11-0
+          xvfb-run -a -s "-screen 0 1920x1080x24" cargo test --workspace
       - name: test (windows)
         if: runner.os == 'Windows'
         # Os testes de integração (CLI shims, window-server X11) são
