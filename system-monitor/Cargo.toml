@@ -10,6 +10,7 @@ license = "MIT"
 [workspace.dependencies]
 sm-core = { path = "crates/core", version = "2.0.0" }
 clap = { version = "4", features = ["derive"] }
+iced = "0.14"
 
 # Profile do cargo-dist (mesmo padrão do wallpaper-slideshow).
 [profile.dist]

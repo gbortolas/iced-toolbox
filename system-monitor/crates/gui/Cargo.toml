@@ -4,7 +4,24 @@ description = "GUI Iced do system-monitor: 8 páginas, charts, chips, processos"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository = "https://github.com/gbortolas/iced-toolbox"
+authors = ["gbortolas <gbortolas@users.noreply.github.com>"]
+
+# Ferramenta de dev/automação (Paseo controla janelas via HTTP) — o
+# release só empacota o system-monitor.
+[package.metadata.dist]
+dist = false
 
 [lib]
 name = "sm_gui"
 path = "src/lib.rs"
+
+[[bin]]
+name = "window-server"
+path = "src/bin/window-server.rs"
+
+[dependencies]
+sm-core.workspace = true
+window-server = { path = "../../../window-server" }
+iced = { workspace = true, features = ["smol"] }
+serde_json = "1.0.157"
