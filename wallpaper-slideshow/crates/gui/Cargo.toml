@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 ws-core.workspace = true
-iced.workspace = true
+iced = { workspace = true, features = ["image"] }
 serde_json = "1.0.157"
 
 [target.'cfg(unix)'.dependencies]
