@@ -15,7 +15,7 @@
 //! heat, hover) + as páginas cpu/mem/net. Discos/gpu/temps chegam no
 //! S06, processos no S07, i18n + polish no S08.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,17 +25,21 @@ use std::time::Duration;
 use iced::border::Radius;
 use iced::widget::rule;
 use iced::widget::{
-    Button, Column, Container, PickList, Row, Space, button, column, container, row, scrollable,
-    text,
+    Button, Column, Container, PickList, Row, Space, Stack, button, column, container, row,
+    scrollable, text, text_input,
 };
 use iced::{
     Background, Border, Center, Color, Element, Fill, Length, Padding, Size, Task, Theme,
-    theme::Palette,
+    alignment::Horizontal, theme::Palette,
 };
 use serde_json::{Value, json};
 
 use sm_core::backend::LinuxBackend;
 use sm_core::gpu::{GpuInfo, read_gpus};
+use sm_core::procs::{
+    Order, ProcDetails, ProcRow, Signal, SortKey, kill_process, list_processes,
+    read_process_details,
+};
 use sm_core::sampler::{Sampler, Snapshot};
 
 mod charts;
@@ -196,6 +200,33 @@ pub enum Message {
     CpuMode(DrawMode),
     /// Interface do chart de rede ('auto' = soma de todas).
     NetIface(String),
+    // ---- S07: processos
+    /// Busca por nome/cmd/pid.
+    ProcQuery(String),
+    /// Cabeçalho de ordenação: mesma chave inverte, outra assume desc.
+    ProcSort(GuiSort),
+    /// Botão ↑/↓ inverte a ordem.
+    ProcOrder,
+    /// Lista | Árvore.
+    ProcViewMode(bool),
+    /// Recolher/expander tudo (modo árvore).
+    ProcToggleAll,
+    /// Recolher/expander um ramo.
+    ProcCollapse(u32),
+    /// Selecionar linha.
+    ProcSelect(u32),
+    /// ✕ da linha: pede confirmação de TERM.
+    ProcAskKill(u32),
+    /// Confirma o kill pendente.
+    ProcKillGo,
+    /// Cancela o kill pendente (ou fecha o drawer).
+    ProcKillCancel,
+    /// Duplo clique / menu: abre os detalhes.
+    ProcDetails(u32),
+    /// Fecha o drawer de detalhes.
+    ProcDetailsClose,
+    /// Matar pelo drawer.
+    ProcDetailsKill(Signal),
 }
 
 // ---------------------------------------------------------------- stream
@@ -276,6 +307,168 @@ impl GpuStream {
     }
 }
 
+/// Stream de processos: `list_processes` faz duas passadas em /proc
+/// com delta de 0.5s (mesmo contrato do `processes --json` do CLI);
+/// o loop dorme 1.5s entre rodadas (~2s de ciclo, como no GTK).
+struct ProcStream {
+    latest: Arc<Mutex<Vec<ProcRow>>>,
+    seq: Arc<AtomicU64>,
+}
+
+impl ProcStream {
+    fn spawn() -> ProcStream {
+        let latest: Arc<Mutex<Vec<ProcRow>>> = Arc::new(Mutex::new(Vec::new()));
+        let seq = Arc::new(AtomicU64::new(0));
+        let l = Arc::clone(&latest);
+        let s = Arc::clone(&seq);
+        thread::spawn(move || {
+            loop {
+                let rows = list_processes(
+                    Path::new("/proc"),
+                    0.5,
+                    SortKey::Cpu,
+                    Order::Desc,
+                    None,
+                    None,
+                )
+                .unwrap_or_default();
+                *l.lock().unwrap() = rows;
+                s.fetch_add(1, Ordering::Relaxed);
+                thread::sleep(Duration::from_millis(1500));
+            }
+        });
+        ProcStream { latest, seq }
+    }
+
+    fn take(&self, seen: &mut u64) -> Option<Vec<ProcRow>> {
+        let now = self.seq.load(Ordering::Relaxed);
+        if now == *seen {
+            return None;
+        }
+        *seen = now;
+        Some(self.latest.lock().unwrap().clone())
+    }
+}
+
+// ---------------------------------------------------------------- processos (view)
+
+/// Chave de ordenação da tabela (o core só tem cpu/mem/name/pid; o
+/// GTK também ordena por RSS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GuiSort {
+    #[default]
+    Cpu,
+    Mem,
+    Rss,
+    Name,
+    Pid,
+}
+
+impl GuiSort {
+    const ALL: [(GuiSort, &'static str); 5] = [
+        (GuiSort::Cpu, "CPU %"),
+        (GuiSort::Mem, "MEM %"),
+        (GuiSort::Rss, "RSS"),
+        (GuiSort::Name, "Nome"),
+        (GuiSort::Pid, "PID"),
+    ];
+
+    fn cmp(self, a: &ProcRow, b: &ProcRow) -> std::cmp::Ordering {
+        match self {
+            GuiSort::Cpu => a.cpu.partial_cmp(&b.cpu).unwrap(),
+            GuiSort::Mem => a.mem.partial_cmp(&b.mem).unwrap(),
+            GuiSort::Rss => a.rss.cmp(&b.rss),
+            GuiSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            GuiSort::Pid => a.pid.cmp(&b.pid),
+        }
+    }
+}
+
+/// Linha achata da hierarquia ppid (port do `_tree_rows` do GTK):
+/// filhos ordenados por pid, ramos recolhidos cortados, órfãos e
+/// ciclos viram raízes — nada some da lista.
+struct TreeRow<'a> {
+    row: &'a ProcRow,
+    depth: usize,
+    has_children: bool,
+    collapsed: bool,
+}
+
+fn tree_rows<'a>(rows: &'a [ProcRow], collapsed: &HashSet<u32>) -> Vec<TreeRow<'a>> {
+    let by_pid: HashMap<u32, usize> = rows.iter().enumerate().map(|(i, r)| (r.pid, i)).collect();
+    let mut kids: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (i, r) in rows.iter().enumerate() {
+        kids.entry(r.ppid).or_default().push(i);
+    }
+    for lst in kids.values_mut() {
+        lst.sort_by_key(|&i| rows[i].pid);
+    }
+
+    // Membros de ciclo ppid (cadeia de pais que revisitam nó): sem
+    // raiz, entram por último para não sumir.
+    let mut state: HashMap<u32, u8> = HashMap::new();
+    let mut in_cycle: HashSet<u32> = HashSet::new();
+    for r in rows {
+        let mut path: Vec<u32> = Vec::new();
+        let mut cur = r.pid;
+        while cur != 0 && state.get(&cur).copied().unwrap_or(0) == 0 {
+            state.insert(cur, 1);
+            path.push(cur);
+            cur = by_pid.get(&cur).map(|&i| rows[i].ppid).unwrap_or(0);
+        }
+        if state.get(&cur).copied() == Some(1) {
+            in_cycle.extend(path.iter().copied());
+        }
+        for pid in path {
+            state.insert(pid, 2);
+        }
+    }
+
+    let mut out: Vec<TreeRow<'a>> = Vec::with_capacity(rows.len());
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    // raízes: ppid 0 + órfãos (pai não está na lista)
+    for (i, r) in rows.iter().enumerate() {
+        if r.ppid == 0 || !by_pid.contains_key(&r.ppid) {
+            stack.push((i, 0));
+        }
+    }
+    while !stack.is_empty() || !in_cycle.is_empty() {
+        if stack.is_empty() {
+            let fresh: Vec<usize> = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| !seen.contains(&r.pid) && in_cycle.contains(&r.pid))
+                .map(|(i, _)| i)
+                .collect();
+            if fresh.is_empty() {
+                break;
+            }
+            stack.extend(fresh.into_iter().map(|i| (i, 0)));
+        }
+        let (i, depth) = stack.remove(0);
+        let r = &rows[i];
+        if !seen.insert(r.pid) {
+            continue;
+        }
+        let children = kids.get(&r.pid).map(Vec::as_slice).unwrap_or(&[]);
+        out.push(TreeRow {
+            row: r,
+            depth,
+            has_children: !children.is_empty(),
+            collapsed: collapsed.contains(&r.pid),
+        });
+        // colapsado: a linha fica (com ▸), os filhos são cortados
+        if !collapsed.contains(&r.pid) {
+            let mut child_stack: Vec<(usize, usize)> =
+                children.iter().map(|&c| (c, depth + 1)).collect();
+            child_stack.append(&mut stack);
+            stack = child_stack;
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------- app
 
 pub struct App {
@@ -307,6 +500,19 @@ pub struct App {
     gpu_hist: Vec<charts::Hist>,
     gpu_pw_hist: Vec<charts::Hist>,
     gpu_peak: Vec<f64>,
+    // S07: processos
+    proc_stream: ProcStream,
+    proc_seen: u64,
+    procs: Vec<ProcRow>,
+    proc_query: String,
+    proc_sort: GuiSort,
+    proc_desc: bool,
+    tree_mode: bool,
+    collapsed: HashSet<u32>,
+    selected_pid: Option<u32>,
+    details: Option<ProcDetails>,
+    kill_ask: Option<(u32, String)>,
+    proc_status: String,
 }
 
 impl App {
@@ -338,6 +544,18 @@ impl App {
             gpu_hist: Vec::new(),
             gpu_pw_hist: Vec::new(),
             gpu_peak: Vec::new(),
+            proc_stream: ProcStream::spawn(),
+            proc_seen: 0,
+            procs: Vec::new(),
+            proc_query: String::new(),
+            proc_sort: GuiSort::default(),
+            proc_desc: true,
+            tree_mode: false,
+            collapsed: HashSet::new(),
+            selected_pid: None,
+            details: None,
+            kill_ask: None,
+            proc_status: String::new(),
         };
         (app, Task::none())
     }
@@ -363,10 +581,86 @@ impl App {
                     }
                     self.gpus = gpus;
                 }
+                if let Some(rows) = self.proc_stream.take(&mut self.proc_seen) {
+                    self.procs = rows;
+                }
             }
             Message::GoTo(page) => self.page = page,
             Message::CpuMode(mode) => self.cpu_mode = mode,
             Message::NetIface(iface) => self.net_sel = iface,
+            Message::ProcQuery(q) => self.proc_query = q,
+            Message::ProcSort(key) => {
+                if self.proc_sort == key {
+                    self.proc_desc = !self.proc_desc;
+                } else {
+                    self.proc_sort = key;
+                    self.proc_desc = true;
+                }
+            }
+            Message::ProcOrder => self.proc_desc = !self.proc_desc,
+            Message::ProcViewMode(tree) => self.tree_mode = tree,
+            Message::ProcToggleAll => {
+                if self.collapsed.is_empty() {
+                    let parents: HashSet<u32> = self.procs.iter().map(|r| r.ppid).collect();
+                    self.collapsed = self
+                        .procs
+                        .iter()
+                        .map(|r| r.pid)
+                        .filter(|pid| parents.contains(pid))
+                        .collect();
+                } else {
+                    self.collapsed.clear();
+                }
+            }
+            Message::ProcCollapse(pid) => {
+                if !self.collapsed.remove(&pid) {
+                    self.collapsed.insert(pid);
+                }
+            }
+            Message::ProcSelect(pid) => self.selected_pid = Some(pid),
+            Message::ProcAskKill(pid) => {
+                let name = self
+                    .procs
+                    .iter()
+                    .find(|r| r.pid == pid)
+                    .map(|r| r.name.clone())
+                    .unwrap_or_else(|| pid.to_string());
+                self.kill_ask = Some((pid, name));
+            }
+            Message::ProcKillGo => {
+                if let Some((pid, name)) = self.kill_ask.take() {
+                    let res = kill_process(pid, Signal::Term);
+                    self.proc_status = if res.ok {
+                        format!("sig15 enviado a {name} ({pid})")
+                    } else {
+                        format!("falha em {pid}: {}", res.error.as_deref().unwrap_or("?"))
+                    };
+                    if res.ok && self.selected_pid == Some(pid) {
+                        self.selected_pid = None;
+                    }
+                }
+            }
+            Message::ProcKillCancel => self.kill_ask = None,
+            Message::ProcDetails(pid) => {
+                if let Ok(Some(det)) = read_process_details(pid, Path::new("/proc")) {
+                    self.details = Some(det);
+                } else {
+                    self.proc_status = format!("processo {pid} não existe (mais?)");
+                }
+            }
+            Message::ProcDetailsClose => self.details = None,
+            Message::ProcDetailsKill(sig) => {
+                if let Some(det) = self.details.as_ref() {
+                    let (pid, name) = (det.pid, det.name.clone());
+                    let res = kill_process(pid, sig);
+                    self.proc_status = if res.ok {
+                        format!("sig{} enviado a {name} ({pid})", sig.number())
+                    } else {
+                        format!("falha em {pid}: {}", res.error.as_deref().unwrap_or("?"))
+                    };
+                    self.details = None;
+                }
+            }
         }
         Task::none()
     }
@@ -1073,17 +1367,370 @@ impl App {
         .into()
     }
 
-    /// Página processos: tabela chega no S07.
+    /// Página processos: toolbar (busca/ordenar/árvore) + tabela com
+    /// ✕ de kill, drawer de detalhes e diálogo de confirmação — tudo
+    /// via `Stack` (o GTK pagava ColumnView + PopoverMenu + janela).
     fn view_processos(&self) -> Element<'_, Message> {
-        placeholder(Page::Processos)
+        // ---- linhas: busca → sort estável → árvore opcional
+        let q = self.proc_query.trim().to_lowercase();
+        let mut rows: Vec<&ProcRow> = if q.is_empty() {
+            self.procs.iter().collect()
+        } else {
+            self.procs
+                .iter()
+                .filter(|r| {
+                    r.name.to_lowercase().contains(&q)
+                        || r.cmd.to_lowercase().contains(&q)
+                        || r.pid.to_string().contains(&q)
+                })
+                .collect()
+        };
+        // ordem estável: pré-ordena por PID e o sort estável mantém
+        // empates (CPU% idêntico é a norma) sem fazer a lista dançar.
+        rows.sort_by_key(|r| r.pid);
+        rows.sort_by(|a, b| {
+            let ord = self.proc_sort.cmp(a, b);
+            if self.proc_desc { ord.reverse() } else { ord }
+        });
+
+        let tree: Vec<TreeRow<'_>> = if self.tree_mode && q.is_empty() {
+            tree_rows(&self.procs, &self.collapsed)
+                .into_iter()
+                .filter(|tr| rows.iter().any(|r| r.pid == tr.row.pid))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        // ---- toolbar
+        let mut sort_pills = Row::new().spacing(4);
+        for (key, label) in GuiSort::ALL {
+            let arrow = if self.proc_sort == key {
+                if self.proc_desc { " ↓" } else { " ↑" }
+            } else {
+                ""
+            };
+            sort_pills = sort_pills.push(pill(
+                format!("{label}{arrow}"),
+                self.proc_sort == key,
+                Message::ProcSort(key),
+            ));
+        }
+        let view_pills = row![
+            pill("Lista", !self.tree_mode, Message::ProcViewMode(false)),
+            pill("Árvore", self.tree_mode, Message::ProcViewMode(true)),
+        ]
+        .spacing(4);
+        let collapse_pill: Element<'_, Message> = if self.tree_mode {
+            pill(
+                if self.collapsed.is_empty() {
+                    "recolher tudo"
+                } else {
+                    "expandir tudo"
+                },
+                false,
+                Message::ProcToggleAll,
+            )
+            .into()
+        } else {
+            Space::new().width(0).into()
+        };
+
+        let toolbar = column![
+            row![
+                text_input("buscar processo…", &self.proc_query)
+                    .on_input(Message::ProcQuery)
+                    .padding([7.0, 12.0])
+                    .size(13)
+                    .width(Fill)
+                    .style(
+                        |_theme: &Theme, _status: text_input::Status| text_input::Style {
+                            background: Background::Color(CARD),
+                            border: Border {
+                                width: 1.0,
+                                radius: Radius::new(8.0),
+                                color: BORDER,
+                            },
+                            icon: MUTED,
+                            placeholder: MUTED,
+                            selection: ACCENT,
+                            value: TEXT,
+                        }
+                    ),
+                sort_pills,
+                view_pills,
+                pill(
+                    if self.proc_desc { "↓" } else { "↑" },
+                    false,
+                    Message::ProcOrder
+                ),
+                collapse_pill,
+            ]
+            .spacing(6)
+            .align_y(Center),
+        ]
+        .spacing(6);
+
+        let status: Element<'_, Message> = if self.proc_status.is_empty() {
+            text(format!("{} processos", self.procs.len()))
+                .size(12)
+                .color(MUTED)
+                .into()
+        } else {
+            text(self.proc_status.clone()).size(12).color(ACCENT).into()
+        };
+
+        // ---- tabela
+        let header = row![
+            cell("PID", 74, Horizontal::Right),
+            cell("USUÁRIO", 120, Horizontal::Left),
+            cell("CPU %", 62, Horizontal::Right),
+            cell("MEM %", 62, Horizontal::Right),
+            cell("RSS", 84, Horizontal::Right),
+            cell("ST", 36, Horizontal::Left),
+            cell("NOME", Fill, Horizontal::Left),
+            Space::new().width(34),
+        ]
+        .spacing(6)
+        .align_y(Center);
+
+        let mut table = Column::new().spacing(1);
+        table = table.push(header);
+        table = table.push(rule::horizontal(1).style(|theme| rule::Style {
+            color: BORDER,
+            ..rule::default(theme)
+        }));
+
+        if tree.is_empty() {
+            for r in rows {
+                table = table.push(self.proc_line_inner(r, None));
+            }
+        } else {
+            for tr in &tree {
+                table = table.push(self.proc_line_inner(tr.row, Some(tr)));
+            }
+        }
+
+        let body: Element<'_, Message> =
+            column![toolbar, status, scrollable(table).height(Length::Fill),]
+                .spacing(8)
+                .into();
+
+        // ---- overlays (Stack): drawer de detalhes, diálogo de kill
+        let mut stack: Stack<'_, Message> = Stack::new();
+        stack = stack.push(body);
+
+        if let Some(det) = self.details.clone() {
+            let drawer: Element<'_, Message> = container(details_drawer(&det))
+                .width(Fill)
+                .height(Fill)
+                .align_x(Horizontal::Right)
+                .into();
+            stack = stack.push(drawer);
+        }
+
+        if let Some((pid, name)) = self.kill_ask.clone() {
+            let mut dlg: Stack<'_, Message> = Stack::new();
+            dlg = dlg.push(backdrop(Message::ProcKillCancel));
+            let centered: Element<'_, Message> = container(
+                container(
+                    column![
+                        text("matar processo?").size(15),
+                        text(format!("{name}  (pid {pid})")).size(13).color(MUTED),
+                        row![
+                            Space::new().width(Fill),
+                            pill("Cancelar", false, Message::ProcKillCancel),
+                            pill("Matar", true, Message::ProcKillGo),
+                        ]
+                        .spacing(6),
+                    ]
+                    .spacing(8),
+                )
+                .padding(18)
+                .width(380)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(CARD)),
+                    border: Border {
+                        width: 1.0,
+                        radius: Radius::new(12.0),
+                        color: BORDER,
+                    },
+                    ..Default::default()
+                }),
+            )
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .center_y(Fill)
+            .into();
+            dlg = dlg.push(centered);
+            let dialog: Element<'_, Message> = dlg.width(Fill).height(Fill).into();
+            stack = stack.push(dialog);
+        }
+
+        stack.width(Fill).height(Fill).into()
+    }
+
+    /// Linha da tabela: modo lista (`tr = None`) ou árvore (indent +
+    /// triângulo de ramo).
+    fn proc_line_inner<'a>(
+        &self,
+        r: &'a ProcRow,
+        tr: Option<&TreeRow<'a>>,
+    ) -> Element<'a, Message> {
+        let sel = self.selected_pid == Some(r.pid);
+        let depth = tr.map(|t| t.depth).unwrap_or(0);
+
+        // NOME clicável: abre o drawer de detalhes (o GTK usava duplo
+        // clique + menu de contexto; aqui o botão interno vence o da
+        // linha). Triângulo de ramo é irmão, não filho.
+        let name_cell: Element<'a, Message> = match tr {
+            Some(t) => {
+                let indent: Element<'a, Message> = if depth > 0 {
+                    Space::new()
+                        .width(Length::Fixed((depth * 14) as f32))
+                        .into()
+                } else {
+                    Space::new().width(0).into()
+                };
+                let toggle: Element<'a, Message> = if t.has_children {
+                    Button::new(
+                        text(if t.collapsed { "▸" } else { "▾" })
+                            .size(12)
+                            .color(MUTED),
+                    )
+                    .padding([0.0, 4.0])
+                    .on_press(Message::ProcCollapse(r.pid))
+                    .style(|_theme: &Theme, status: button::Status| button::Style {
+                        background: Some(Background::Color(match status {
+                            button::Status::Hovered => HOVER,
+                            _ => Color::TRANSPARENT,
+                        })),
+                        text_color: TEXT,
+                        border: Border {
+                            width: 0.0,
+                            radius: Radius::new(4.0),
+                            color: Color::TRANSPARENT,
+                        },
+                        ..Default::default()
+                    })
+                    .into()
+                } else {
+                    Space::new().width(20).into()
+                };
+                row![
+                    indent,
+                    toggle,
+                    Button::new(
+                        row![text(r.name.clone()).size(13), Space::new().width(Fill),]
+                            .spacing(4)
+                            .align_y(Center)
+                    )
+                    .padding([0.0, 4.0])
+                    .width(Fill)
+                    .on_press(Message::ProcDetails(r.pid))
+                    .style(ghost_button),
+                ]
+                .spacing(4)
+                .align_y(Center)
+                .into()
+            }
+            None => Button::new(
+                row![text(r.name.clone()).size(13), Space::new().width(Fill)]
+                    .spacing(4)
+                    .align_y(Center),
+            )
+            .padding([0.0, 4.0])
+            .width(Fill)
+            .on_press(Message::ProcDetails(r.pid))
+            .style(ghost_button)
+            .into(),
+        };
+
+        let line = row![
+            container(text(r.pid.to_string()).size(13).color(MUTED))
+                .width(74)
+                .align_x(Horizontal::Right),
+            container(text(r.user.clone()).size(13)).width(120),
+            container(text(format!("{:.1}", r.cpu)).size(13))
+                .width(62)
+                .align_x(Horizontal::Right),
+            container(text(format!("{:.1}", r.mem)).size(13))
+                .width(62)
+                .align_x(Horizontal::Right),
+            container(
+                text(charts::human_bytes(r.rss as f64))
+                    .size(13)
+                    .color(MUTED)
+            )
+            .width(84)
+            .align_x(Horizontal::Right),
+            container(text(r.state.clone()).size(13).color(MUTED)).width(36),
+            container(name_cell).width(Fill),
+            Button::new(text("✕").size(12).color(MUTED))
+                .padding([2.0, 9.0])
+                .on_press(Message::ProcAskKill(r.pid))
+                .style(|_theme: &Theme, status: button::Status| button::Style {
+                    background: Some(Background::Color(match status {
+                        button::Status::Hovered => Color::from_rgba(0.9, 0.35, 0.3, 0.85),
+                        _ => Color::TRANSPARENT,
+                    })),
+                    text_color: if status == button::Status::Hovered {
+                        Color::WHITE
+                    } else {
+                        MUTED
+                    },
+                    border: Border {
+                        width: 1.0,
+                        radius: Radius::new(6.0),
+                        color: if status == button::Status::Hovered {
+                            Color::TRANSPARENT
+                        } else {
+                            BORDER
+                        },
+                    },
+                    ..Default::default()
+                }),
+        ]
+        .spacing(6)
+        .align_y(Center);
+
+        Button::new(line)
+            .padding([3.0, 8.0])
+            .width(Fill)
+            .on_press(Message::ProcSelect(r.pid))
+            .style(
+                move |_theme: &Theme, status: button::Status| button::Style {
+                    background: Some(Background::Color(if sel {
+                        Color::from_rgba(0.35, 0.55, 0.95, 0.16)
+                    } else {
+                        match status {
+                            button::Status::Hovered => HOVER,
+                            _ => Color::TRANSPARENT,
+                        }
+                    })),
+                    text_color: TEXT,
+                    border: Border {
+                        width: if sel { 1.0 } else { 0.0 },
+                        radius: Radius::new(6.0),
+                        color: if sel {
+                            Color::from_rgba(0.35, 0.55, 0.95, 0.5)
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                    },
+                    ..Default::default()
+                },
+            )
+            .into()
     }
 }
 
 // ---------------------------------------------------------------- widgets
 
 /// Pill de navegação/modo (mesmo style; o msg vem pronto).
-fn pill(label: &'static str, active: bool, msg: Message) -> Button<'static, Message> {
-    Button::new(text(label).size(13))
+fn pill(label: impl Into<String>, active: bool, msg: Message) -> Button<'static, Message> {
+    Button::new(text(label.into()).size(13))
         .padding([6.0, 12.0])
         .on_press(msg)
         .style(
@@ -1198,28 +1845,158 @@ fn reading<'a>() -> Element<'a, Message> {
     .into()
 }
 
-fn placeholder(page: Page) -> Element<'static, Message> {
-    let label = Page::ALL
-        .iter()
-        .find(|(p, _)| *p == page)
-        .map(|(_, l)| *l)
-        .unwrap_or("?");
+fn cell(
+    label: &'static str,
+    width: impl Into<Length>,
+    align: Horizontal,
+) -> Container<'static, Message> {
+    container(text(label).size(11).color(MUTED))
+        .width(width)
+        .align_x(align)
+}
+
+/// Botão fantasma (hover suave): nome de processo etc.
+fn ghost_button(_theme: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        background: Some(Background::Color(match status {
+            button::Status::Hovered => HOVER,
+            _ => Color::TRANSPARENT,
+        })),
+        text_color: TEXT,
+        border: Border {
+            width: 0.0,
+            radius: Radius::new(4.0),
+            color: Color::TRANSPARENT,
+        },
+        ..Default::default()
+    }
+}
+
+/// Backdrop transparente que captura o clique (fecha o diálogo).
+fn backdrop<'a>(msg: Message) -> Button<'a, Message> {
+    Button::new(Space::new().width(Fill).height(Fill))
+        .width(Fill)
+        .height(Fill)
+        .on_press(msg)
+        .style(|_theme: &Theme, _status: button::Status| button::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
+            text_color: TEXT,
+            border: Border {
+                width: 0.0,
+                radius: Radius::new(0.0),
+                color: Color::TRANSPARENT,
+            },
+            ..Default::default()
+        })
+}
+
+/// Drawer de detalhes do processo (o "segunda janela" do GTK): campos
+/// de /proc + botões de kill no pé.
+fn details_drawer(det: &ProcDetails) -> Container<'static, Message> {
+    let field = |label: String, value: String| -> Element<'static, Message> {
+        column![text(label).size(11).color(MUTED), text(value).size(13)]
+            .spacing(2)
+            .into()
+    };
+
+    let mut fields: Vec<Element<'static, Message>> = Vec::new();
+    let add = |label: &str, value: String, fields: &mut Vec<Element<'static, Message>>| {
+        fields.push(field(label.to_string(), value));
+    };
+    add("PID", det.pid.to_string(), &mut fields);
+    add("PPID", det.ppid.to_string(), &mut fields);
+    add("USUÁRIO", det.user.clone(), &mut fields);
+    add("ESTADO", det.state.clone(), &mut fields);
+    add("THREADS", det.threads.to_string(), &mut fields);
+    add(
+        "INÍCIO",
+        det.elapsed
+            .map(|e| charts::fmt_ago(e as i64))
+            .unwrap_or("—".into()),
+        &mut fields,
+    );
+    add("RSS", charts::human_bytes(det.rss as f64), &mut fields);
+    add("VSZ", charts::human_bytes(det.vsz as f64), &mut fields);
+    add(
+        "I/O ↓",
+        charts::human_bytes(det.io.read as f64),
+        &mut fields,
+    );
+    add(
+        "I/O ↑",
+        charts::human_bytes(det.io.write as f64),
+        &mut fields,
+    );
+    add("EXE", or_dash(&det.exe), &mut fields);
+    add("CWD", or_dash(&det.cwd), &mut fields);
+    add("CMD", det.cmd.clone(), &mut fields);
+
     container(
         column![
-            text(label).size(18),
-            text("conteúdo chega nos próximos tickets")
-                .size(13)
-                .color(MUTED),
+            row![
+                text(format!("{} — {}", det.name, det.pid)).size(15),
+                Space::new().width(Fill),
+                Button::new(text("✕").size(13).color(MUTED))
+                    .padding([2.0, 9.0])
+                    .on_press(Message::ProcDetailsClose)
+                    .style(|_theme: &Theme, status: button::Status| button::Style {
+                        background: Some(Background::Color(match status {
+                            button::Status::Hovered => HOVER,
+                            _ => Color::TRANSPARENT,
+                        })),
+                        text_color: TEXT,
+                        border: Border {
+                            width: 1.0,
+                            radius: Radius::new(6.0),
+                            color: BORDER,
+                        },
+                        ..Default::default()
+                    }),
+            ]
+            .align_y(Center),
+            rule::horizontal(1).style(|theme| rule::Style {
+                color: BORDER,
+                ..rule::default(theme)
+            }),
+            container(scrollable(Column::from_iter(fields).spacing(10)))
+                .padding([4.0, 0.0])
+                .height(Length::Fill),
+            rule::horizontal(1).style(|theme| rule::Style {
+                color: BORDER,
+                ..rule::default(theme)
+            }),
+            row![
+                pill(
+                    "Matar (TERM)",
+                    false,
+                    Message::ProcDetailsKill(Signal::Term)
+                ),
+                pill("Matar (-9)", false, Message::ProcDetailsKill(Signal::Kill)),
+            ]
+            .spacing(6),
         ]
-        .spacing(8)
-        .width(Fill)
-        .align_x(Center),
+        .spacing(10),
     )
-    .width(Fill)
+    .padding(16)
+    .width(480)
     .height(Fill)
-    .center_x(Length::Fill)
-    .center_y(Length::Fill)
-    .into()
+    .style(|_| container::Style {
+        background: Some(Background::Color(CARD)),
+        border: Border {
+            width: 1.0,
+            radius: Radius::new(0.0),
+            color: BORDER,
+        },
+        ..Default::default()
+    })
+}
+
+fn or_dash(s: &str) -> String {
+    if s.is_empty() {
+        "—".to_string()
+    } else {
+        s.to_string()
+    }
 }
 
 /// Corta com reticências (monts longos não podem quebrar linha no card).
