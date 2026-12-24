@@ -1,13 +1,36 @@
 [package]
-name = "ws-cli"
+name = "wallpaper-slideshow"
 description = "Binário wallpaper-slideshow: subcomandos do CLI + a GUI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository = "https://github.com/gbortolas/iced-toolbox"
+authors = ["gbortolas <gbortolas@users.noreply.github.com>"]
 
 [[bin]]
 name = "wallpaper-slideshow"
 path = "src/main.rs"
+
+# .deb via cargo-deb (o cargo-dist 0.34 ainda não bundla deb):
+# `cargo deb -p wallpaper-slideshow` →
+# target/debian/wallpaper-slideshow_4.0.0-1_amd64.deb
+[package.metadata.deb]
+maintainer = "gbortolas <gbortolas@users.noreply.github.com>"
+extended-description = """\
+Slideshow de wallpapers para GNOME/Pop!_OS/Windows sem extensão do shell. \
+O timer (systemd/schtasks) troca a imagem em modo aleatório ou sequencial, \
+e o subcomando `gui` abre a galeria com preview em Iced."""
+depends = "$auto"
+section = "utils"
+priority = "optional"
+
+# GUIDs do WiX pro .msi (upgrade-guid identifica o produto entre
+# upgrades; path-guid por caminho de instalação).
+[package.metadata.wix]
+upgrade-guid = "b2664453-ebce-4bad-a00a-c12de0835a82"
+path-guid = "bb3285b5-c30d-42ef-9627-8e3af2d10d54"
+license = false
+eula = false
 
 [dependencies]
 ws-core.workspace = true

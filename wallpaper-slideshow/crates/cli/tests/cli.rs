@@ -5,6 +5,8 @@
 //! O binário é o mesmo que o usuário instala; os shims ficam no PATH e os
 //! overrides (`WALLPAPER_SLIDESHOW_*`) apontam pros dirs do teste.
 
+#![cfg(unix)] // shims de gsettings/systemctl são shell scripts
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};

@@ -1,0 +1,19 @@
+# Workspace de release do cargo-dist: o git root tem um workspace cargo
+# por projeto (wallpaper-slideshow/), então o dist aponta pra lá.
+[workspace]
+members = ["cargo:wallpaper-slideshow"]
+
+[dist]
+cargo-dist-version = "0.34.0"
+ci = "github"
+repository = "https://github.com/gbortolas/iced-toolbox"
+install-path = "CARGO_HOME"
+# O release.yml tem um job nosso (o .deb via cargo-deb) — o `dist
+# generate` não conhece, então o check de up-to-dateness fica ligado.
+allow-dirty = ["ci"]
+# .msi via cargo-wix (o runner windows do cargo-dist instala o WiX)
+installers = ["shell", "powershell", "msi"]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+]

@@ -35,41 +35,67 @@ use thumbs::{CHUNK, ThumbLoader};
 
 // ---------------------------------------------------------------- janela
 
-/// Abre a janela. Chamado pelo subcomando `gui` do CLI.
+/// Abre a janela. Chamado pelo subcomando `gui` do CLI — passa pelo
+/// `run_with` (sem observer) pra herdar o retry da corrida iced_winit.
 pub fn run() -> iced::Result {
-    iced::application(App::new, App::update, App::view)
-        .title("Wallpaper Slideshow")
-        .window_size(Size::new(1020.0, 720.0))
-        .run()
+    run_with("Wallpaper Slideshow", (1020, 720), true, |_| {})
 }
 
 /// Abre a janela sob controle do window-server: o observer recebe o
 /// snapshot do painel depois de cada update (o servidor o publica no
 /// `GET /`). O title precisa ser único por processo-servidor — é como o
 /// probe X11 casa janela ↔ entrada do painel.
+///
+/// Retry ×3 contra a corrida do iced_winit 0.14.1 na criação da janela:
+/// um evento proxy que chega enquanto o compositor está sendo criado
+/// reentra no `process_event`, a surface é configurada duas vezes e o
+/// wgpu panic ("Invalid surface" em `Surface::configure`). Raro, mas
+/// fatal — cada tentativa usa um runtime iced fresquinho. Vale pros
+/// dois caminhos (subcomando `gui` e o modo filho do window-server).
 pub fn run_with(
     title: &str,
     size: (u32, u32),
     decorations: bool,
-    observer: impl Fn(&Value) + Send + 'static,
+    observer: impl Fn(&Value) + Send + Sync + 'static,
 ) -> iced::Result {
-    let title = title.to_string();
-    iced::application(
-        App::new,
-        move |state: &mut App, msg: Message| {
-            let task = App::update(state, msg);
-            observer(&state.panel());
-            task
-        },
-        App::view,
-    )
-    .title(move |_: &App| title.clone())
-    .window(iced::window::Settings {
-        size: Size::new(size.0 as f32, size.1 as f32),
-        decorations,
-        ..Default::default()
-    })
-    .run()
+    // Arc: o closure do iced precisa ser 'static, e cada tentativa
+    // precisa de uma cópia do observer.
+    let observer = std::sync::Arc::new(observer);
+    for attempt in 1..=3 {
+        let title = title.to_string();
+        let obs = std::sync::Arc::clone(&observer);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            iced::application(
+                App::new,
+                move |state: &mut App, msg: Message| {
+                    let task = App::update(state, msg);
+                    obs(&state.panel());
+                    task
+                },
+                App::view,
+            )
+            .title(move |_: &App| title.clone())
+            .window(iced::window::Settings {
+                size: Size::new(size.0 as f32, size.1 as f32),
+                decorations,
+                ..Default::default()
+            })
+            .run()
+        }));
+        match result {
+            Ok(r) => return r,
+            Err(_) if attempt < 3 => {
+                eprintln!(
+                    "ws-gui: janela caiu na criação (corrida iced_winit); \
+                     tentando de novo ({attempt}/3)"
+                );
+            }
+            // Terceira queda: re-panica com o payload original (o hook
+            // já imprimiu o motivo).
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+    unreachable!()
 }
 
 // ---------------------------------------------------------------- messages

@@ -4,6 +4,12 @@ description = "A cara do wallpaper-slideshow em Iced (port da UI GTK4/libadwaita
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository = "https://github.com/gbortolas/iced-toolbox"
+
+# Ferramenta de dev/automação (Paseo controla janelas via HTTP) — o
+# release só empacota o wallpaper-slideshow.
+[package.metadata.dist]
+dist = false
 
 [dependencies]
 ws-core.workspace = true

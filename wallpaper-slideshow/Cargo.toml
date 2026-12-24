@@ -2,6 +2,12 @@
 resolver = "3"
 members = ["crates/core", "crates/cli", "crates/gui"]
 
+# Profile do cargo-dist (`dist build` compila aqui; lto thin pega o
+# binário sem o custo do fat).
+[profile.dist]
+inherits = "release"
+lto = "thin"
+
 [workspace.package]
 version = "4.0.0"
 edition = "2024"

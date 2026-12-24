@@ -5,6 +5,8 @@
 //! porque cada caso sobe um servidor + janelas — em paralelo o X11 e os
 //! PIDs se confundem no probe.
 
+#![cfg(unix)] // probe X11 + pkill no Drop
+
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Child;

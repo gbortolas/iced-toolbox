@@ -11,7 +11,11 @@ defaults:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -24,7 +28,31 @@ jobs:
         run: cargo fmt --all --check
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: test
+      - name: test (linux)
+        if: runner.os == 'Linux'
+        # window-server sobe janelas de verdade: precisa de display.
+        run: xvfb-run -a cargo test --workspace
+      - name: test (windows)
+        if: runner.os == 'Windows'
+        # Os testes de integração (CLI shims, window-server X11) são
+        # cfg(unix); no Windows rodam os testes de unidade do core/gui.
         run: cargo test --workspace
       - name: build
         run: cargo build --workspace --release
+
+  # Cross-check do alvo Windows a partir do Linux: pega regressões de
+  # platform-gate (cfg windows) sem depender do runner windows.
+  cross-check-windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wallpaper-slideshow
+      - name: check
+        run: >
+          cargo check -p ws-core -p wallpaper-slideshow -p ws-gui
+          --target x86_64-pc-windows-gnu
