@@ -24,7 +24,10 @@ pub fn read_meminfo(root: &Path) -> std::io::Result<MemInfo> {
         let Some((key, rest)) = line.split_once(':') else {
             continue;
         };
-        let Some(v) = rest.split_whitespace().next().and_then(|x| x.parse::<u64>().ok())
+        let Some(v) = rest
+            .split_whitespace()
+            .next()
+            .and_then(|x| x.parse::<u64>().ok())
         else {
             continue;
         };
@@ -32,7 +35,11 @@ pub fn read_meminfo(root: &Path) -> std::io::Result<MemInfo> {
     }
     let get = |k: &str| kb.get(k).copied().unwrap_or(0);
     let total = get("MemTotal");
-    let available = kb.get("MemAvailable").copied().or_else(|| kb.get("MemFree").copied()).unwrap_or(0);
+    let available = kb
+        .get("MemAvailable")
+        .copied()
+        .or_else(|| kb.get("MemFree").copied())
+        .unwrap_or(0);
     let swap_total = get("SwapTotal");
     Ok(MemInfo {
         total,
@@ -50,7 +57,7 @@ pub fn read_meminfo(root: &Path) -> std::io::Result<MemInfo> {
 pub fn read_loadavg(root: &Path) -> std::io::Result<[f64; 3]> {
     let txt = std::fs::read_to_string(root.join("loadavg"))?;
     let mut it = txt.split_whitespace();
-    let f = || it.next().and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
+    let mut f = || it.next().and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
     Ok([f(), f(), f()])
 }
 

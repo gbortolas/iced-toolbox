@@ -29,7 +29,9 @@ pub fn read_freqs(sysroot: &Path) -> Freqs {
                 .filter_map(|e| e.ok())
                 .map(|e| e.file_name().to_string_lossy().into_owned())
                 .filter(|n| {
-                    n.starts_with("cpu") && n[3..].chars().all(|c| c.is_ascii_digit()) && !n[3..].is_empty()
+                    n.starts_with("cpu")
+                        && n[3..].chars().all(|c| c.is_ascii_digit())
+                        && !n[3..].is_empty()
                 })
                 .collect();
             v.sort_by_key(|n| n[3..].parse::<u32>().unwrap_or(0));
@@ -53,7 +55,11 @@ mod tests {
     fn freqs_per_core() {
         let dir = tempfile::tempdir().unwrap();
         for (name, cur, mx) in [("cpu0", 3300000, 5000000), ("cpu1", 4400000, 5000000)] {
-            let freq = dir.path().join("devices/system/cpu").join(name).join("cpufreq");
+            let freq = dir
+                .path()
+                .join("devices/system/cpu")
+                .join(name)
+                .join("cpufreq");
             std::fs::create_dir_all(&freq).unwrap();
             std::fs::write(freq.join("scaling_cur_freq"), format!("{cur}\n")).unwrap();
             std::fs::write(freq.join("cpuinfo_max_freq"), format!("{mx}\n")).unwrap();

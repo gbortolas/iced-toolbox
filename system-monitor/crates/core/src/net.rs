@@ -83,12 +83,15 @@ mod tests {
         let prev = read_netdev(dir.path()).unwrap();
         std::fs::write(
             dir.path().join("net/dev"),
-            DEV.replace("eth0: 1000", "eth0: 6000").replace("5000 8", "15000 8"),
+            DEV.replace("eth0: 1000", "eth0: 6000")
+                .replace("5000 8", "15000 8"),
         )
         .unwrap();
         let cur = read_netdev(dir.path()).unwrap();
-        let rates: BTreeMap<String, NetRate> =
-            net_delta(&prev, &cur, 2.0, true).into_iter().map(|d| (d.iface.clone(), d)).collect();
+        let rates: BTreeMap<String, NetRate> = net_delta(&prev, &cur, 2.0, true)
+            .into_iter()
+            .map(|d| (d.iface.clone(), d))
+            .collect();
         assert_eq!(rates["eth0"].rx, 2500.0);
         assert_eq!(rates["eth0"].tx, 5000.0);
     }
@@ -110,7 +113,8 @@ mod tests {
         .into_iter()
         .map(|(i, v)| (i.to_string(), v))
         .collect();
-        let mut filtered: Vec<&str> = net_delta(&prev, &cur, 1.0, false).iter().map(|d| d.iface.as_str()).collect();
+        let rates = net_delta(&prev, &cur, 1.0, false);
+        let mut filtered: Vec<&str> = rates.iter().map(|d| d.iface.as_str()).collect();
         filtered.sort_unstable();
         assert_eq!(filtered, ["eth0", "wlp9s0"]);
         let everything = net_delta(&prev, &cur, 1.0, true);

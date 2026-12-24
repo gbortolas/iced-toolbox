@@ -1,0 +1,10 @@
+[package]
+name = "sm-gui"
+description = "GUI Iced do system-monitor: 8 páginas, charts, chips, processos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "sm_gui"
+path = "src/lib.rs"
