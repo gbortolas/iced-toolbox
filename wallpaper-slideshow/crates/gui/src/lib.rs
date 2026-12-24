@@ -78,22 +78,52 @@ pub enum Message {
     StatusLoaded(Value),
     /// Lista de imagens carregada.
     ListLoaded(Vec<ImageRow>),
-    /// Clique numa thumbnail → aplica (T08).
+    /// Clique numa thumbnail → `set` (aplica aquela imagem).
     ThumbClicked(PathBuf),
-    /// Botão "Trocar agora" → pick + apply (T08).
+    /// Botão "Trocar agora" → `apply` (pick + set).
     SwitchNow,
-    /// Modo trocado → set-mode (T08).
+    /// Modo trocado → `set-mode`.
     ModeChanged(Mode),
-    /// Switch de troca automática → enable/disable (T08).
+    /// Switch de troca automática → `enable`/`disable`.
     ToggleTimer(bool),
-    /// Intervalo aplicado → set-interval (T08).
+    /// Stepper do intervalo (+/−).
+    IntervalStep(i32),
+    /// Unidade do intervalo trocada (s/min/h).
+    IntervalUnit(String),
+    /// Botão "aplicar" do intervalo → `set-interval`.
     IntervalApplied,
-    /// Recarrega status + lista (menu ⟳ / após ação).
+    /// Botão da pasta → diálogo de seleção.
+    FolderClicked,
+    /// Pasta escolhida no diálogo (None = cancelado) → `set-dir`.
+    FolderPicked(Option<PathBuf>),
+    /// Migrar de 2.x (header) → `migrate`.
+    Migrate,
+    /// Ação do CLI terminou (self-spawn do binário — mesmo padrão do
+    /// `run_cli` da UI GTK).
+    ActionDone {
+        /// Mensagem do toast (sucesso, ou stderr do CLI).
+        toast: String,
+        /// Exit code == 0.
+        ok: bool,
+        /// O que recarregar depois.
+        reload: Reload,
+        /// `ToggleTimer` que falhou: o switch volta ao valor anterior.
+        revert: Option<bool>,
+    },
+    /// Recarrega status + lista (⟳ / após ação).
     Reload,
     /// Thumbs decodificados (chunks de CHUNK por task).
     ThumbsReady(Vec<(PathBuf, Option<Handle>)>),
     /// Fecha o toast.
     DismissToast,
+}
+
+/// O que recarregar depois de uma ação: status leve (badges/labels,
+/// galeria intacta) ou tudo (pasta mudou → galeria inteira).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Reload {
+    Status,
+    All,
 }
 
 /// Estado do thumb de uma imagem na galeria.
@@ -179,33 +209,166 @@ impl App {
                 self.thumb_tasks()
             }
             Message::ThumbClicked(path) => {
-                // T08: pick + set_wallpaper + save_state.
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                self.toast = Some(format!("aplicando {name}…"));
-                self.reload_task()
+                let args: Vec<String> = vec![
+                    "set".into(),
+                    path.to_string_lossy().into_owned(),
+                    "--json".into(),
+                ];
+                Task::perform(
+                    async move {
+                        let (ok, text) = cli_apply(&args);
+                        Message::ActionDone {
+                            toast: text,
+                            ok,
+                            reload: Reload::Status,
+                            revert: None,
+                        }
+                    },
+                    |m| m,
+                )
             }
             Message::SwitchNow => {
-                // T08: pick_image + set_wallpaper + save_state.
-                self.toast = Some("trocando…".to_string());
-                self.reload_task()
+                let args: Vec<String> = vec!["apply".into(), "--json".into()];
+                Task::perform(
+                    async move {
+                        let (ok, text) = cli_apply(&args);
+                        Message::ActionDone {
+                            toast: text,
+                            ok,
+                            reload: Reload::Status,
+                            revert: None,
+                        }
+                    },
+                    |m| m,
+                )
             }
             Message::ModeChanged(mode) => {
                 self.mode = mode;
-                // T08: config::save_config com o modo novo.
-                self.reload_task()
+                let label = mode_label(mode);
+                let args: Vec<String> = vec!["set-mode".into(), mode.as_str().to_string()];
+                Task::perform(
+                    async move {
+                        let (ok, text) = cli_run(&args);
+                        let toast = if ok { format!("Modo: {label}") } else { text };
+                        Message::ActionDone {
+                            toast,
+                            ok,
+                            reload: Reload::Status,
+                            revert: None,
+                        }
+                    },
+                    |m| m,
+                )
             }
             Message::ToggleTimer(on) => {
                 self.timer_enabled = on;
-                // T08: timer backend enable/disable.
-                self.reload_task()
+                let cmd = if on { "enable" } else { "disable" };
+                let toast = if on {
+                    "Slideshow ativado".to_string()
+                } else {
+                    "Slideshow desativado".to_string()
+                };
+                Task::perform(
+                    async move {
+                        let (ok, text) = cli_run(&[cmd.to_string()]);
+                        Message::ActionDone {
+                            toast: if ok { toast } else { text },
+                            ok,
+                            reload: Reload::Status,
+                            // Falhou: o switch volta ao estado anterior.
+                            revert: Some(!on),
+                        }
+                    },
+                    |m| m,
+                )
+            }
+            Message::IntervalStep(delta) => {
+                self.interval_value =
+                    (i64::from(self.interval_value) + i64::from(delta)).clamp(1, 9999) as u32;
+                Task::none()
+            }
+            Message::IntervalUnit(unit) => {
+                self.interval_unit = unit;
+                Task::none()
             }
             Message::IntervalApplied => {
-                // T08: set-interval (valor + unidade + jitter).
-                self.toast = Some("intervalo aplicado".to_string());
-                self.reload_task()
+                let value = self.interval_value;
+                let args: Vec<String> = vec![
+                    "set-interval".into(),
+                    value.to_string(),
+                    self.interval_unit.clone(),
+                ];
+                Task::perform(
+                    async move {
+                        let (ok, text) = cli_run(&args);
+                        let toast = if ok {
+                            format!("Troca a cada {} {}", value, unit_label(&args[2], value))
+                        } else {
+                            text
+                        };
+                        Message::ActionDone {
+                            toast,
+                            ok,
+                            reload: Reload::Status,
+                            revert: None,
+                        }
+                    },
+                    |m| m,
+                )
+            }
+            Message::FolderClicked => {
+                let dir = self.dir.clone();
+                Task::perform(async move { pick_folder(&dir) }, Message::FolderPicked)
+            }
+            Message::FolderPicked(Some(path)) => {
+                let args: Vec<String> = vec!["set-dir".into(), path.to_string_lossy().into_owned()];
+                Task::perform(
+                    async move {
+                        let (ok, text) = cli_run(&args);
+                        let toast = if ok {
+                            "Pasta alterada".to_string()
+                        } else {
+                            text
+                        };
+                        Message::ActionDone {
+                            toast,
+                            ok,
+                            // Pasta nova: galeria inteira muda.
+                            reload: Reload::All,
+                            revert: None,
+                        }
+                    },
+                    |m| m,
+                )
+            }
+            Message::FolderPicked(None) => Task::none(),
+            Message::Migrate => Task::perform(
+                async move {
+                    let (ok, text) = cli_run(&["migrate".to_string()]);
+                    let first = text.lines().next().unwrap_or("migrate ok");
+                    Message::ActionDone {
+                        toast: first.to_string(),
+                        ok,
+                        reload: Reload::All,
+                        revert: None,
+                    }
+                },
+                |m| m,
+            ),
+            Message::ActionDone {
+                toast,
+                ok,
+                reload,
+                revert,
+            } => {
+                if let Some(prev) = revert.filter(|_| !ok) {
+                    self.timer_enabled = prev;
+                }
+                self.toast = Some(toast);
+                match reload {
+                    Reload::Status => self.status_task(),
+                    Reload::All => self.reload_task(),
+                }
             }
             Message::Reload => self.reload_task(),
             Message::ThumbsReady(items) => {
@@ -240,6 +403,15 @@ impl App {
         self.timer_enabled = st["timer"]["enabled"].as_bool().unwrap_or(false);
         self.timer_active = st["timer"]["active"].as_bool().unwrap_or(false);
         self.timer_next = st["timer"]["next_elapse"].as_str().map(|s| s.to_string());
+    }
+
+    /// Recarrega só o status (badges/labels; galeria intacta).
+    fn status_task(&self) -> Task<Message> {
+        let paths = self.paths.clone();
+        Task::perform(
+            async move { status::build_status(&paths) },
+            Message::StatusLoaded,
+        )
     }
 
     /// Recarrega status + lista (assíncrono, em duas tasks). O task da
@@ -352,11 +524,18 @@ impl App {
             )
             .push(Row::new().width(Fill))
             .push(
+                Button::new("Migrar de 2.x…")
+                    .on_press(Message::Migrate)
+                    .padding([4.0, 10.0])
+                    .style(flat_button),
+            )
+            .push(
                 Button::new("⟳ recarregar")
                     .on_press(Message::Reload)
                     .padding([4.0, 10.0])
                     .style(flat_button),
             )
+            .spacing(6.0)
             .padding([10.0, 14.0])
             .align_y(Center)
             .into()
@@ -530,20 +709,68 @@ impl App {
         let folder_row = Row::new()
             .push(Text::new("Pasta").size(14))
             .push(Row::new().width(Fill))
-            .push(Text::new(self.dir.display().to_string()).size(11))
+            .push(
+                Button::new(Text::new(self.dir.display().to_string()).size(11))
+                    .on_press(Message::FolderClicked)
+                    .padding([3.0, 8.0])
+                    .style(flat_button),
+            )
             .padding([8.0, 0.0])
             .align_y(Center);
 
+        // Stepper [−] valor [+] (1..9999, como o SpinButton do GTK — o
+        // widget Stepper saiu no iced 0.14) + unidade s/min/h + aplicar.
+        // Em duas linhas: uma fila só estourava os 332px da sidebar e
+        // esmagava o valor e o "+".
+        let unit_button = |unit: &'static str| -> Element<'static, Message> {
+            let active = self.interval_unit == unit;
+            Button::new(unit)
+                .on_press(Message::IntervalUnit(unit.to_string()))
+                .padding([3.0, 8.0])
+                .style(if active {
+                    suggested_button
+                } else {
+                    flat_button
+                })
+                .into()
+        };
         let interval_row = Row::new()
             .push(Text::new("Trocar a cada").size(14))
             .push(Row::new().width(Fill))
             .push(
-                Text::new(format!(
-                    "{} {}",
-                    self.interval_value,
-                    unit_label(&self.interval_unit, self.interval_value)
-                ))
-                .size(13),
+                Row::new()
+                    .push(
+                        Button::new("−")
+                            .on_press(Message::IntervalStep(-1))
+                            .padding([3.0, 10.0])
+                            .style(flat_button),
+                    )
+                    .push(
+                        Text::new(self.interval_value.to_string())
+                            .size(13)
+                            .width(36)
+                            .align_x(Center),
+                    )
+                    .push(
+                        Button::new("+")
+                            .on_press(Message::IntervalStep(1))
+                            .padding([3.0, 10.0])
+                            .style(flat_button),
+                    )
+                    .spacing(2.0)
+                    .align_y(Center),
+            )
+            .spacing(6.0)
+            .padding([8.0, 0.0])
+            .align_y(Center);
+        let interval_controls = Row::new()
+            .push(Row::new().width(Fill))
+            .push(
+                Row::new()
+                    .push(unit_button("s"))
+                    .push(unit_button("min"))
+                    .push(unit_button("h"))
+                    .spacing(4.0),
             )
             .push(
                 Button::new("aplicar")
@@ -552,7 +779,6 @@ impl App {
                     .style(flat_button),
             )
             .spacing(6.0)
-            .padding([8.0, 0.0])
             .align_y(Center);
 
         let mode_row = Row::new()
@@ -615,6 +841,7 @@ impl App {
                 .push(Text::new("Configuração").size(12))
                 .push(folder_row)
                 .push(interval_row)
+                .push(interval_controls)
                 .push(mode_row)
                 .push(timer_row)
                 .spacing(6.0)
@@ -626,6 +853,81 @@ impl App {
 }
 
 // ---------------------------------------------------------------- helpers
+
+/// Onde achar o CLI: no modo filho (`window-server --window`) o
+/// current_exe é o window-server, que não tem subcomandos — o CLI
+/// (wallpaper-slideshow) mora ao lado, no mesmo diretório. No modo
+/// `gui` do CLI, o current_exe já é o binário certo.
+fn cli_exe() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_else(|_| "wallpaper-slideshow".into());
+    if exe.file_name().is_some_and(|n| n == "window-server") {
+        let sibling = exe.with_file_name("wallpaper-slideshow");
+        if sibling.is_file() {
+            return sibling;
+        }
+    }
+    exe
+}
+
+/// Roda o CLI (self-spawn — mesmo padrão do `run_cli` da UI GTK, que
+/// chamava o CLI instalado) e devolve (ok, texto). Texto = stdout no
+/// sucesso, stderr na falha, trim.
+fn cli_run(args: &[String]) -> (bool, String) {
+    match std::process::Command::new(cli_exe()).args(args).output() {
+        Ok(out) => {
+            let ok = out.status.success();
+            let raw = if ok { out.stdout } else { out.stderr };
+            (ok, String::from_utf8_lossy(&raw).trim().to_string())
+        }
+        Err(e) => (false, format!("CLI não roda: {e}")),
+    }
+}
+
+/// `apply`/`set` com --json: sucesso vira "Aplicado: {name}" (o JSON do
+/// CLI traz o nome do arquivo); falha vira o stderr.
+fn cli_apply(args: &[String]) -> (bool, String) {
+    let (ok, text) = cli_run(args);
+    if ok
+        && let Ok(v) = serde_json::from_str::<Value>(&text)
+        && let Some(name) = v["name"].as_str()
+    {
+        return (true, format!("Aplicado: {name}"));
+    }
+    (ok, text)
+}
+
+/// Diálogo de pasta: rfd (portal na sessão GNOME, IFileDialog no
+/// Windows) com fallback pro zenity — desktop mínimo sem portal, que é
+/// o caso da máquina de teste. Bloqueante: roda dentro de um task.
+fn pick_folder(current: &std::path::Path) -> Option<PathBuf> {
+    let mut dlg = rfd::FileDialog::new().set_title("Escolher pasta de wallpapers");
+    if current.is_dir() {
+        dlg = dlg.set_directory(current);
+    }
+    if let Some(p) = dlg.pick_folder() {
+        return Some(p);
+    }
+    let mut cmd = std::process::Command::new("zenity");
+    cmd.args([
+        "--file-selection",
+        "--directory",
+        "--title",
+        "Escolher pasta de wallpapers",
+    ]);
+    if current.is_dir() {
+        cmd.args(["--filename", &format!("{}/", current.display())]);
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path))
+    }
+}
 
 fn plural_imagem(n: usize) -> &'static str {
     if n == 1 { "imagem" } else { "imagens" }

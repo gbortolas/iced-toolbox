@@ -21,6 +21,7 @@ image = { version = "0.25", default-features = false, features = [
     "tga",
 ] }
 sha1 = "0.10"
+rfd = "0.18"
 
 [target.'cfg(unix)'.dependencies]
 x11rb = "0.13"
