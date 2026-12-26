@@ -23,6 +23,19 @@ e o subcomando `gui` abre a galeria com preview em Iced."""
 depends = "$auto"
 section = "utils"
 priority = "optional"
+# Desktop entry + ícone + AppStream: o app aparece no menu do GNOME/Pop.
+maintainer-scripts = "deb-scripts"
+assets = [
+  ["target/release/wallpaper-slideshow", "usr/bin/", "755"],
+  ["data/wallpaper-slideshow.desktop", "usr/share/applications/", "644"],
+  ["data/icons/wallpaper-slideshow.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["data/metainfo/dev.gbortolas.wallpaper-slideshow.metainfo.xml", "usr/share/metainfo/", "644"],
+  # Units de USUÁRIO (o dh_installsystemd do cargo-deb só conhece
+  # usr/lib/systemd/system — user units vão como asset manual, e o
+  # postinst/postrm de deb-scripts/ fazem o enable/disable via setpriv).
+  ["systemd/wallpaper-slideshow.service", "lib/systemd/user/", "644"],
+  ["systemd/wallpaper-slideshow.timer", "lib/systemd/user/", "644"],
+]
 
 # GUIDs do WiX pro .msi (upgrade-guid identifica o produto entre
 # upgrades; path-guid por caminho de instalação).

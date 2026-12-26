@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Wallpaper Slideshow
+Name[pt_BR]=Wallpaper Slideshow
+Comment=Configura o slideshow de wallpapers (pasta, intervalo, ativar/desativar)
+Comment[pt_BR]=Configura o slideshow de wallpapers (pasta, intervalo, ativar/desativar)
+Exec=wallpaper-slideshow gui
+Icon=wallpaper-slideshow
+Terminal=false
+StartupNotify=true
+Categories=Utility;
+Keywords=wallpaper;slideshow;background;gnome;pop;iced;

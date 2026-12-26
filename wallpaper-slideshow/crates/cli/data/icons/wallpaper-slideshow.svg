@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- wallpaper-slideshow: moldura de wallpaper com sol e montanha (Adwaita-ish) -->
+  <defs>
+    <linearGradient id="frame" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5c6bc0"/>
+      <stop offset="1" stop-color="#3949ab"/>
+    </linearGradient>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#9fa8da"/>
+      <stop offset="1" stop-color="#7986cb"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="18" width="108" height="92" rx="10" fill="url(#frame)"/>
+  <rect x="18" y="26" width="92" height="76" rx="6" fill="url(#sky)"/>
+  <circle cx="44" cy="48" r="12" fill="#ffd54f"/>
+  <path d="M18 102 L52 62 L74 88 L90 72 L110 102 Z" fill="#283593"/>
+  <path d="M18 102 L110 102 L110 96 Q64 88 18 96 Z" fill="#1a237e" opacity="0.6"/>
+</svg>

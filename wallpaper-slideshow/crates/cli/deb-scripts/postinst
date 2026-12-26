@@ -1,0 +1,36 @@
+#!/bin/sh
+# postinst — wallpaper-slideshow (.deb)
+#
+# Units de USUÁRIO (/lib/systemd/user): root falando com o bus de outro
+# usuário toma EPERM no systemd 249 — roda o systemctl como o usuário via
+# setpriv (mesma tática do pacote GTK 3.0).
+set -e
+desktop_user() {
+  U="${SUDO_USER:-}"
+  if [ -z "$U" ] || [ "$U" = "root" ]; then
+    U="$(loginctl list-sessions --no-legend 2>/dev/null |
+          awk '$3 == "seat0" && $2 != "root" {print $2; exit}')"
+  fi
+  [ -n "$U" ] && [ "$U" != "root" ] || U="$(logname 2>/dev/null || true)"
+  [ "$U" != "root" ] && [ -n "$U" ] || return 1
+  printf '%s' "$U"
+}
+U="$(desktop_user)" || exit 0
+UID_N=$(id -u "$U" 2>/dev/null) || exit 0
+RT="/run/user/$UID_N"
+[ -d "$RT" ] || exit 0
+user_systemctl() {
+  if command -v setpriv >/dev/null 2>&1; then
+    setpriv --reuid="$UID_N" --regid="$UID_N" --clear-groups \
+      env XDG_RUNTIME_DIR="$RT" \
+          DBUS_SESSION_BUS_ADDRESS="unix:path=$RT/bus" \
+      systemctl --user "$@"
+  else
+    XDG_RUNTIME_DIR="$RT" DBUS_SESSION_BUS_ADDRESS="unix:path=$RT/bus" \
+      systemctl --user "$@"
+  fi
+}
+user_systemctl daemon-reload
+user_systemctl enable --now wallpaper-slideshow.timer >/dev/null 2>&1 ||
+  user_systemctl enable wallpaper-slideshow.timer >/dev/null 2>&1 || true
+exit 0

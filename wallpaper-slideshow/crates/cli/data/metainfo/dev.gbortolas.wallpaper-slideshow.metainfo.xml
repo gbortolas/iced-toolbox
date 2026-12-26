@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.gbortolas.wallpaper-slideshow</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Wallpaper Slideshow</name>
+  <summary>Wallpaper slideshow for GNOME without a shell extension</summary>
+  <summary xml:lang="pt_BR">Slideshow de wallpapers para GNOME sem extensão do shell</summary>
+  <description>
+    <p>
+      Troca o wallpaper do GNOME por uma imagem de uma pasta configurável,
+      em modo aleatório ou sequencial, agendado por systemd user timer.
+      Nenhum código roda dentro do gnome-shell — o desktop não trava por
+      causa do slideshow.
+    </p>
+    <p>
+      A interface Iced traz galeria com thumbnails, preview do wallpaper
+      atual, troca de pasta, intervalo, modo e liga/desliga do timer.
+      Setups 2.x (scripts em ~/.local/bin) são migrados automaticamente.
+    </p>
+  </description>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <provides>
+    <binary>wallpaper-slideshow</binary>
+  </provides>
+  <launchable type="desktop-id">wallpaper-slideshow.desktop</launchable>
+  <url type="homepage">https://github.com/gbortolas/iced-toolbox</url>
+  <url type="bugtracker">https://github.com/gbortolas/iced-toolbox/issues</url>
+  <update_contact>gbortolas@users.noreply.github.com</update_contact>
+  <releases>
+    <release version="4.0.0" date="2026-12-23"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

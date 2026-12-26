@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.gbortolas.system-monitor</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>System Monitor</name>
+  <summary>System monitor for GNOME without a shell extension</summary>
+  <summary xml:lang="pt_BR">Monitor de sistema para GNOME sem extensão do shell</summary>
+  <description>
+    <p>
+      Monitor de CPU (por núcleo + total + frequência + heat map),
+      memória (app/cache/disponível + swap), rede espelhada por
+      interface, discos com I/O e %util, GPUs (NVIDIA e AMD) com
+      potência e VRAM, temperaturas e processos com árvore
+      hierárquica, detalhes e kill com confirmação.
+    </p>
+    <p>
+      Página de visão geral com cartões, sub-navegação por seção
+      (Ctrl+1..8), busca por nome/PID e a janela lembra página, modo
+      e tamanho ao reabrir. O CLI `system-monitor` expõe o mesmo
+      stream em JSON (schema 1) para scripts.
+    </p>
+  </description>
+  <categories>
+    <category>Utility</category>
+    <category>System</category>
+  </categories>
+  <provides>
+    <binary>system-monitor</binary>
+  </provides>
+  <launchable type="desktop-id">system-monitor.desktop</launchable>
+  <url type="homepage">https://github.com/gbortolas/iced-toolbox</url>
+  <url type="bugtracker">https://github.com/gbortolas/iced-toolbox/issues</url>
+  <update_contact>gbortolas@users.noreply.github.com</update_contact>
+  <releases>
+    <release version="2.0.0" date="2026-12-23"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

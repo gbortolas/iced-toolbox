@@ -12,7 +12,7 @@ name = "system-monitor"
 path = "src/main.rs"
 
 # .deb via cargo-deb (mesmo padrão do wallpaper-slideshow):
-# `cargo deb -p system-monitor` → target/debian/system-monitor_2.0.0-1_amd64.deb
+# `cargo deb -p sm-cli` → target/debian/sm-cli_2.0.0-1_amd64.deb
 [package.metadata.deb]
 maintainer = "gbortolas <gbortolas@users.noreply.github.com>"
 extended-description = """\
@@ -23,6 +23,13 @@ JSON (schema 1, paridade com o brain Python)."""
 depends = "$auto"
 section = "utils"
 priority = "optional"
+# Desktop entry + ícone + AppStream: o app aparece no menu do GNOME/Pop.
+assets = [
+  ["target/release/system-monitor", "usr/bin/", "755"],
+  ["data/system-monitor.desktop", "usr/share/applications/", "644"],
+  ["data/icons/system-monitor.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["data/metainfo/dev.gbortolas.system-monitor.metainfo.xml", "usr/share/metainfo/", "644"],
+]
 
 # GUIDs do WiX pro .msi (upgrade-guid identifica o produto entre
 # upgrades; path-guid por caminho de instalação).

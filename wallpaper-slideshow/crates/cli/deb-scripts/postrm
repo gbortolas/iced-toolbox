@@ -1,0 +1,29 @@
+#!/bin/sh
+# postrm — wallpaper-slideshow (.deb)
+# Desliga o timer do usuário no remove (setpriv, mesmo bus do postinst).
+set -e
+case "$1" in
+  remove|disappearse|failed-upgrade|abort-install|abort-upgrade)
+    U="${SUDO_USER:-}"
+    [ -n "$U" ] && [ "$U" != "root" ] || \
+      U="$(loginctl list-sessions --no-legend 2>/dev/null |
+            awk '$3 == "seat0" && $2 != "root" {print $2; exit}')"
+    [ -n "$U" ] || exit 0
+    UID_N=$(id -u "$U" 2>/dev/null) || exit 0
+    RT="/run/user/$UID_N"
+    [ -d "$RT" ] || exit 0
+    user_systemctl() {
+      if command -v setpriv >/dev/null 2>&1; then
+        setpriv --reuid="$UID_N" --regid="$UID_N" --clear-groups \
+          env XDG_RUNTIME_DIR="$RT" \
+              DBUS_SESSION_BUS_ADDRESS="unix:path=$RT/bus" \
+          systemctl --user "$@"
+      else
+        XDG_RUNTIME_DIR="$RT" DBUS_SESSION_BUS_ADDRESS="unix:path=$RT/bus" \
+          systemctl --user "$@"
+      fi
+    }
+    user_systemctl disable --now wallpaper-slideshow.timer >/dev/null 2>&1 || true
+    ;;
+esac
+exit 0
