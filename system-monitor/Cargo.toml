@@ -3,13 +3,13 @@ resolver = "3"
 members = ["crates/core", "crates/cli", "crates/gui"]
 
 [workspace.package]
-version = "2.0.0"
+version = "2.0.1"
 edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-sm-core = { path = "crates/core", version = "2.0.0" }
-sm-gui = { path = "crates/gui", version = "2.0.0" }
+sm-core = { path = "crates/core", version = "2.0.1" }
+sm-gui = { path = "crates/gui", version = "2.0.1" }
 clap = { version = "4", features = ["derive"] }
 iced = "0.14"
 

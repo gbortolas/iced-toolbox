@@ -2770,7 +2770,7 @@ dependencies = [
 
 [[package]]
 name = "sm-cli"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "clap",
  "serde_json",
@@ -2780,7 +2780,7 @@ dependencies = [
 
 [[package]]
 name = "sm-core"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "libc",
  "serde",
@@ -2791,7 +2791,7 @@ dependencies = [
 
 [[package]]
 name = "sm-gui"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "iced",
  "serde_json",
