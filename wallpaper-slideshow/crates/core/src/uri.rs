@@ -76,7 +76,7 @@ mod tests {
                     .to_string()
             };
             assert_eq!(
-                path_from_uri(&uri_from_path(&raw)).map(&norm),
+                path_from_uri(&uri_from_path(&raw)).map(norm),
                 Some(norm(p)),
                 "{name}"
             );
